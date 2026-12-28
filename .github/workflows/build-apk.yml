@@ -1,0 +1,837 @@
+name: APK Derle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v6
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/java/com/thy/ucakbakimplanlayici
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "UcakBakimPlanlayici"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.thy.ucakbakimplanlayici'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.thy.ucakbakimplanlayici'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 2
+                  versionName '1.2'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.activity:activity:1.10.1'
+              implementation 'androidx.core:core:1.15.0'
+              implementation 'com.google.mlkit:text-recognition:16.0.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@android:drawable/ic_menu_agenda"
+                  android:label="Uçak Bakım Planlayıcı"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver
+                      android:name=".ReminderReceiver"
+                      android:exported="false" />
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path
+                  name="camera_photos"
+                  path="." />
+          </paths>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/thy/ucakbakimplanlayici/ReminderReceiver.java
+          package com.thy.ucakbakimplanlayici;
+
+          import android.Manifest;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+
+          import androidx.core.app.NotificationCompat;
+          import androidx.core.content.ContextCompat;
+
+          public class ReminderReceiver extends BroadcastReceiver {
+              private static final String CHANNEL_ID = "maintenance_plan";
+
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                          ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                                  != PackageManager.PERMISSION_GRANTED) {
+                      return;
+                  }
+
+                  String task = intent.getStringExtra("task");
+                  int taskId = intent.getIntExtra("taskId", (int) System.currentTimeMillis());
+                  if (task == null || task.trim().isEmpty()) {
+                      task = "Bakım planındaki görev";
+                  }
+
+                  NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm == null) return;
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel channel = new NotificationChannel(
+                              CHANNEL_ID,
+                              "Bakım Planı Hatırlatmaları",
+                              NotificationManager.IMPORTANCE_HIGH
+                      );
+                      channel.setDescription("Planlı uçak bakım görevlerinden 15 dakika önce uyarı verir.");
+                      nm.createNotificationChannel(channel);
+                  }
+
+                  Intent openIntent = new Intent(context, MainActivity.class);
+                  openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent contentIntent = PendingIntent.getActivity(
+                          context,
+                          taskId,
+                          openIntent,
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .setContentTitle("15 dakika sonra planlı görev")
+                          .setContentText(task)
+                          .setStyle(new NotificationCompat.BigTextStyle().bigText(task))
+                          .setPriority(NotificationCompat.PRIORITY_HIGH)
+                          .setAutoCancel(true)
+                          .setContentIntent(contentIntent);
+
+                  nm.notify(taskId, builder.build());
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/thy/ucakbakimplanlayici/MainActivity.java
+          package com.thy.ucakbakimplanlayici;
+
+          import android.Manifest;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.ActivityNotFoundException;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.CheckBox;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import androidx.appcompat.app.AlertDialog;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.content.ContextCompat;
+          import androidx.core.content.FileProvider;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowInsetsCompat;
+
+          import com.google.mlkit.vision.common.InputImage;
+          import com.google.mlkit.vision.text.Text;
+          import com.google.mlkit.vision.text.TextRecognition;
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.File;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Calendar;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class MainActivity extends AppCompatActivity {
+
+              private static final String PREF_NAME = "ucak_bakim_prefs";
+              private static final String KEY_TASKS = "tasks_v2";
+              private static final String KEY_NEXT_ID = "next_task_id";
+
+              private static final Pattern TIME_PATTERN =
+                      Pattern.compile("(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)");
+              private static final Pattern TAIL_PATTERN =
+                      Pattern.compile("\\b(TC-[A-Z0-9]{3,5})\\b", Pattern.CASE_INSENSITIVE);
+
+              private static class TaskItem {
+                  int id;
+                  String text;
+                  boolean done;
+                  long reminderTimeMillis;
+
+                  TaskItem(int id, String text, boolean done, long reminderTimeMillis) {
+                      this.id = id;
+                      this.text = text;
+                      this.done = done;
+                      this.reminderTimeMillis = reminderTimeMillis;
+                  }
+              }
+
+              private LinearLayout taskListLayout;
+              private EditText reviewBox;
+              private TextView statusText;
+              private TextView listHeaderText;
+
+              private final ArrayList<TaskItem> savedTasks = new ArrayList<>();
+              private ActivityResultLauncher<String> galleryPicker;
+              private ActivityResultLauncher<Uri> cameraLauncher;
+              private ActivityResultLauncher<String> notificationPermissionLauncher;
+              private Uri pendingCameraUri;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  notificationPermissionLauncher = registerForActivityResult(
+                          new ActivityResultContracts.RequestPermission(),
+                          granted -> {
+                              if (!granted && statusText != null) {
+                                  statusText.setText("Bildirim izni verilmedi. Hatırlatıcı bildirimleri görünmeyebilir.");
+                              }
+                          }
+                  );
+
+                  galleryPicker = registerForActivityResult(
+                          new ActivityResultContracts.GetContent(),
+                          uri -> {
+                              if (uri != null) readPlanPhoto(uri);
+                          }
+                  );
+
+                  cameraLauncher = registerForActivityResult(
+                          new ActivityResultContracts.TakePicture(),
+                          success -> {
+                              if (success && pendingCameraUri != null) {
+                                  readPlanPhoto(pendingCameraUri);
+                              }
+                          }
+                  );
+
+                  buildUi();
+                  loadTasks();
+                  requestNotificationPermissionIfNeeded();
+              }
+
+              private void requestNotificationPermissionIfNeeded() {
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                          ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                                  != PackageManager.PERMISSION_GRANTED) {
+                      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                  }
+              }
+
+              private void buildUi() {
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(Color.parseColor("#F3F6FA"));
+                  scroll.setFillViewport(true);
+
+                  ViewCompat.setOnApplyWindowInsetsListener(scroll, (v, windowInsets) -> {
+                      Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                      v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                      return WindowInsetsCompat.CONSUMED;
+                  });
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(16), dp(16), dp(16), dp(24));
+                  scroll.addView(root);
+                  setContentView(scroll);
+
+                  LinearLayout headerCard = new LinearLayout(this);
+                  headerCard.setOrientation(LinearLayout.VERTICAL);
+                  headerCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+                  headerCard.setBackground(roundedBox("#0F2942", 14));
+                  root.addView(headerCard);
+
+                  TextView title = new TextView(this);
+                  title.setText("UÇAK BAKIM PLANLAYICI");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(20);
+                  title.setTypeface(null, Typeface.BOLD);
+                  headerCard.addView(title);
+
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("İş planını fotoğraftan okut, kontrol et ve 15 dk öncesine hatırlatıcı kur.");
+                  subtitle.setTextColor(Color.parseColor("#CBD8E6"));
+                  subtitle.setTextSize(13);
+                  subtitle.setPadding(0, dp(4), 0, 0);
+                  headerCard.addView(subtitle);
+
+                  LinearLayout photoRow = new LinearLayout(this);
+                  photoRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  rowLp.topMargin = dp(14);
+                  root.addView(photoRow, rowLp);
+
+                  Button btnGallery = createActionButton("GALERİDEN SEÇ", "#1D4E89");
+                  btnGallery.setOnClickListener(v -> galleryPicker.launch("image/*"));
+                  LinearLayout.LayoutParams btnLeftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  btnLeftLp.rightMargin = dp(6);
+                  photoRow.addView(btnGallery, btnLeftLp);
+
+                  Button btnCamera = createActionButton("KAMERAYLA ÇEK", "#C8102E");
+                  btnCamera.setOnClickListener(v -> launchCamera());
+                  LinearLayout.LayoutParams btnRightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  btnRightLp.leftMargin = dp(6);
+                  photoRow.addView(btnCamera, btnRightLp);
+
+                  statusText = new TextView(this);
+                  statusText.setText("Fotoğraf seçerek veya doğrudan görev yazarak başlayabilirsin.");
+                  statusText.setTextColor(Color.parseColor("#1E3A5F"));
+                  statusText.setTextSize(13);
+                  statusText.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  statusText.setBackground(roundedBox("#E6EEF7", 10));
+                  LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  statusLp.topMargin = dp(12);
+                  root.addView(statusText, statusLp);
+
+                  LinearLayout editorCard = new LinearLayout(this);
+                  editorCard.setOrientation(LinearLayout.VERTICAL);
+                  editorCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+                  editorCard.setBackground(roundedBox("#FFFFFF", 12));
+                  LinearLayout.LayoutParams editorLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  editorLp.topMargin = dp(12);
+                  root.addView(editorCard, editorLp);
+
+                  TextView editorLabel = new TextView(this);
+                  editorLabel.setText("OCR Sonucu / Görev Metni (Kaydetmeden önce doğrula)");
+                  editorLabel.setTextColor(Color.parseColor("#0F2942"));
+                  editorLabel.setTextSize(14);
+                  editorLabel.setTypeface(null, Typeface.BOLD);
+                  editorCard.addView(editorLabel);
+
+                  reviewBox = new EditText(this);
+                  reviewBox.setHint("Örnek:\n08:30 TC-JHK Transit Check\n14:15 TC-LNA Hidrolik kontrol");
+                  reviewBox.setMinLines(6);
+                  reviewBox.setGravity(Gravity.TOP | Gravity.START);
+                  reviewBox.setTextSize(14);
+                  reviewBox.setTextColor(Color.parseColor("#1A1A1A"));
+                  reviewBox.setPadding(dp(10), dp(10), dp(10), dp(10));
+                  reviewBox.setBackground(roundedBox("#F8FAFC", 8));
+                  LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  boxLp.topMargin = dp(8);
+                  editorCard.addView(reviewBox, boxLp);
+
+                  Button btnSave = createActionButton("KONTROL ETTİM — GÖREVLERİ KAYDET", "#197B4B");
+                  btnSave.setOnClickListener(v -> saveExtracted());
+                  LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  saveLp.topMargin = dp(10);
+                  editorCard.addView(btnSave, saveLp);
+
+                  LinearLayout listHeaderRow = new LinearLayout(this);
+                  listHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+                  listHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+                  LinearLayout.LayoutParams listHeaderLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  listHeaderLp.topMargin = dp(18);
+                  listHeaderLp.bottomMargin = dp(8);
+                  root.addView(listHeaderRow, listHeaderLp);
+
+                  listHeaderText = new TextView(this);
+                  listHeaderText.setText("KAYITLI GÖREVLER (0)");
+                  listHeaderText.setTextColor(Color.parseColor("#0F2942"));
+                  listHeaderText.setTextSize(15);
+                  listHeaderText.setTypeface(null, Typeface.BOLD);
+                  listHeaderRow.addView(listHeaderText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button btnClearAll = new Button(this);
+                  btnClearAll.setText("Tümünü Temizle");
+                  btnClearAll.setAllCaps(false);
+                  btnClearAll.setTextSize(12);
+                  btnClearAll.setTextColor(Color.parseColor("#B91C1C"));
+                  btnClearAll.setBackground(roundedBox("#FEE2E2", 8));
+                  btnClearAll.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  btnClearAll.setMinHeight(0);
+                  btnClearAll.setMinimumHeight(0);
+                  btnClearAll.setOnClickListener(v -> confirmClearAll());
+                  listHeaderRow.addView(btnClearAll);
+
+                  taskListLayout = new LinearLayout(this);
+                  taskListLayout.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(taskListLayout);
+
+                  TextView note = new TextView(this);
+                  note.setText("Not: OCR cihaz üzerinde çalışır, sunucuya gönderilmez. Gerçek bakım iş planlarında uçak tescili, görev ve saatleri mutlaka doğrulayın.");
+                  note.setTextColor(Color.parseColor("#5C6B7A"));
+                  note.setTextSize(12);
+                  note.setPadding(0, dp(16), 0, 0);
+                  root.addView(note);
+              }
+
+              private Button createActionButton(String text, String hexColor) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(13);
+                  b.setTypeface(null, Typeface.BOLD);
+                  b.setBackground(roundedBox(hexColor, 10));
+                  b.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  return b;
+              }
+
+              private GradientDrawable roundedBox(String hexColor, int radiusDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(Color.parseColor(hexColor));
+                  gd.setCornerRadius(dp(radiusDp));
+                  return gd;
+              }
+
+              private void launchCamera() {
+                  try {
+                      File photoFile = new File(getCacheDir(), "plan_" + System.currentTimeMillis() + ".jpg");
+                      pendingCameraUri = FileProvider.getUriForFile(
+                              this,
+                              getPackageName() + ".fileprovider",
+                              photoFile
+                      );
+                      cameraLauncher.launch(pendingCameraUri);
+                  } catch (ActivityNotFoundException e) {
+                      statusText.setText("Bu cihazda kamera uygulaması bulunamadı.");
+                  } catch (Exception e) {
+                      statusText.setText("Kamera başlatılamadı: " + e.getMessage());
+                  }
+              }
+
+              private void readPlanPhoto(Uri uri) {
+                  statusText.setText("Fotoğraf cihaz üzerinde okunuyor...");
+                  try {
+                      InputImage image = InputImage.fromFilePath(this, uri);
+                      TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                              .process(image)
+                              .addOnSuccessListener(result -> {
+                                  StringBuilder all = new StringBuilder();
+                                  for (Text.TextBlock block : result.getTextBlocks()) {
+                                      String blockText = block.getText().trim();
+                                      if (!blockText.isEmpty()) {
+                                          all.append(blockText).append("\n");
+                                      }
+                                  }
+                                  String extracted = all.toString().trim();
+                                  reviewBox.setText(extracted);
+                                  if (extracted.isEmpty()) {
+                                      statusText.setText("Fotoğrafta okunabilir metin bulunamadı.");
+                                  } else {
+                                      statusText.setText("Okuma tamamlandı. Satırları kontrol edip kaydedebilirsin.");
+                                  }
+                              })
+                              .addOnFailureListener(e ->
+                                      statusText.setText("Fotoğraf okunamadı: " + e.getMessage()));
+                  } catch (Exception e) {
+                      statusText.setText("Fotoğraf açılamadı: " + e.getMessage());
+                  }
+              }
+
+              private void saveExtracted() {
+                  String raw = reviewBox.getText().toString().trim();
+                  if (raw.isEmpty()) {
+                      statusText.setText("Önce fotoğraf okut veya görev metni yaz.");
+                      return;
+                  }
+
+                  String[] lines = raw.split("\\r?\\n");
+                  int addedCount = 0;
+                  int scheduledCount = 0;
+
+                  for (String line : lines) {
+                      String clean = line.trim();
+                      if (clean.length() < 3) continue;
+                      if (containsTaskText(clean)) continue;
+
+                      int id = allocateNextId();
+                      TaskItem item = new TaskItem(id, clean, false, 0L);
+                      long triggerMillis = scheduleReminderIfTime(item);
+                      item.reminderTimeMillis = triggerMillis;
+                      if (triggerMillis > 0L) {
+                          scheduledCount++;
+                      }
+                      savedTasks.add(item);
+                      addedCount++;
+                  }
+
+                  persistTasks();
+                  renderTasks();
+
+                  if (addedCount == 0) {
+                      statusText.setText("Yeni satır eklenmedi (boş veya zaten kayıtlı).");
+                  } else {
+                      statusText.setText(addedCount + " görev kaydedildi, " + scheduledCount +
+                              " görev için 15 dakika öncesine bildirim kuruldu.");
+                  }
+              }
+
+              private boolean containsTaskText(String text) {
+                  for (TaskItem item : savedTasks) {
+                      if (item.text.equals(text)) return true;
+                  }
+                  return false;
+              }
+
+              private long scheduleReminderIfTime(TaskItem item) {
+                  Matcher m = TIME_PATTERN.matcher(item.text);
+                  if (!m.find()) return 0L;
+
+                  try {
+                      int hour = Integer.parseInt(m.group(1));
+                      int minute = Integer.parseInt(m.group(2));
+
+                      Calendar cal = Calendar.getInstance();
+                      cal.set(Calendar.HOUR_OF_DAY, hour);
+                      cal.set(Calendar.MINUTE, minute);
+                      cal.set(Calendar.SECOND, 0);
+                      cal.set(Calendar.MILLISECOND, 0);
+                      cal.add(Calendar.MINUTE, -15);
+
+                      long triggerAt = cal.getTimeInMillis();
+                      if (triggerAt <= System.currentTimeMillis()) {
+                          return 0L;
+                      }
+
+                      PendingIntent pi = buildReminderPendingIntent(item.id, item.text);
+                      AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+                      if (am != null) {
+                          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                          return triggerAt;
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return 0L;
+              }
+
+              private PendingIntent buildReminderPendingIntent(int taskId, String taskText) {
+                  Intent intent = new Intent(this, ReminderReceiver.class);
+                  intent.putExtra("task", taskText);
+                  intent.putExtra("taskId", taskId);
+                  return PendingIntent.getBroadcast(
+                          this,
+                          taskId,
+                          intent,
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+              }
+
+              private void cancelReminder(TaskItem item) {
+                  try {
+                      AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+                      if (am != null) {
+                          PendingIntent pi = buildReminderPendingIntent(item.id, item.text);
+                          am.cancel(pi);
+                          pi.cancel();
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  item.reminderTimeMillis = 0L;
+              }
+
+              private void confirmClearAll() {
+                  if (savedTasks.isEmpty()) return;
+                  new AlertDialog.Builder(this)
+                          .setTitle("Tüm görevler silinsin mi?")
+                          .setMessage("Kayıtlı tüm görevler ve planlanmış hatırlatıcılar kaldırılacak.")
+                          .setPositiveButton("Evet, Sil", (d, w) -> {
+                              for (TaskItem item : savedTasks) {
+                                  cancelReminder(item);
+                              }
+                              savedTasks.clear();
+                              persistTasks();
+                              renderTasks();
+                              statusText.setText("Tüm görevler ve hatırlatıcılar temizlendi.");
+                          })
+                          .setNegativeButton("Vazgeç", null)
+                          .show();
+              }
+
+              private int allocateNextId() {
+                  SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
+                  int next = prefs.getInt(KEY_NEXT_ID, 100);
+                  prefs.edit().putInt(KEY_NEXT_ID, next + 1).apply();
+                  return next;
+              }
+
+              private void loadTasks() {
+                  savedTasks.clear();
+                  SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
+                  try {
+                      JSONArray array = new JSONArray(prefs.getString(KEY_TASKS, "[]"));
+                      for (int i = 0; i < array.length(); i++) {
+                          JSONObject obj = array.getJSONObject(i);
+                          savedTasks.add(new TaskItem(
+                                  obj.getInt("id"),
+                                  obj.getString("text"),
+                                  obj.optBoolean("done", false),
+                                  obj.optLong("reminder", 0L)
+                          ));
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  renderTasks();
+              }
+
+              private void persistTasks() {
+                  JSONArray array = new JSONArray();
+                  for (TaskItem item : savedTasks) {
+                      try {
+                          JSONObject obj = new JSONObject();
+                          obj.put("id", item.id);
+                          obj.put("text", item.text);
+                          obj.put("done", item.done);
+                          obj.put("reminder", item.reminderTimeMillis);
+                          array.put(obj);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  getSharedPreferences(PREF_NAME, MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_TASKS, array.toString())
+                          .apply();
+              }
+
+              private void renderTasks() {
+                  if (taskListLayout == null) return;
+                  taskListLayout.removeAllViews();
+                  listHeaderText.setText("KAYITLI GÖREVLER (" + savedTasks.size() + ")");
+
+                  if (savedTasks.isEmpty()) {
+                      TextView empty = new TextView(this);
+                      empty.setText("Henüz kayıtlı görev yok.");
+                      empty.setTextColor(Color.parseColor("#64748B"));
+                      empty.setPadding(dp(14), dp(14), dp(14), dp(14));
+                      empty.setBackground(roundedBox("#FFFFFF", 10));
+                      taskListLayout.addView(empty);
+                      return;
+                  }
+
+                  SimpleDateFormat hhmm = new SimpleDateFormat("HH:mm", Locale.getDefault());
+
+                  for (int i = 0; i < savedTasks.size(); i++) {
+                      final TaskItem item = savedTasks.get(i);
+
+                      LinearLayout card = new LinearLayout(this);
+                      card.setOrientation(LinearLayout.VERTICAL);
+                      card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                      card.setBackground(roundedBox(item.done ? "#EDF2F7" : "#FFFFFF", 12));
+                      LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                      cardLp.bottomMargin = dp(10);
+                      taskListLayout.addView(card, cardLp);
+
+                      LinearLayout topRow = new LinearLayout(this);
+                      topRow.setOrientation(LinearLayout.HORIZONTAL);
+                      topRow.setGravity(Gravity.CENTER_VERTICAL);
+                      card.addView(topRow);
+
+                      CheckBox cb = new CheckBox(this);
+                      cb.setChecked(item.done);
+                      cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                          item.done = isChecked;
+                          if (isChecked) {
+                              cancelReminder(item);
+                          } else {
+                              item.reminderTimeMillis = scheduleReminderIfTime(item);
+                          }
+                          persistTasks();
+                          renderTasks();
+                      });
+                      topRow.addView(cb);
+
+                      TextView text = new TextView(this);
+                      text.setText((i + 1) + ". " + item.text);
+                      text.setTextSize(15);
+                      text.setTextColor(Color.parseColor(item.done ? "#718096" : "#111827"));
+                      if (item.done) {
+                          text.setPaintFlags(text.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+                      }
+                      topRow.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                      LinearLayout bottomRow = new LinearLayout(this);
+                      bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+                      bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+                      LinearLayout.LayoutParams bottomLp = new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                      bottomLp.topMargin = dp(8);
+                      card.addView(bottomRow, bottomLp);
+
+                      StringBuilder meta = new StringBuilder();
+                      Matcher tailMatcher = TAIL_PATTERN.matcher(item.text);
+                      if (tailMatcher.find()) {
+                          meta.append("✈ ").append(tailMatcher.group(1).toUpperCase(Locale.ROOT)).append("   ");
+                      }
+                      if (item.done) {
+                          meta.append("✓ Tamamlandı");
+                      } else if (item.reminderTimeMillis > System.currentTimeMillis()) {
+                          meta.append("⏰ Bildirim: ").append(hhmm.format(new Date(item.reminderTimeMillis)));
+                      } else if (TIME_PATTERN.matcher(item.text).find()) {
+                          meta.append("⏱ Saat bugün için geçmiş");
+                      } else {
+                          meta.append("Saat belirtilmedi");
+                      }
+
+                      TextView metaView = new TextView(this);
+                      metaView.setText(meta.toString());
+                      metaView.setTextSize(12);
+                      metaView.setTextColor(Color.parseColor("#475569"));
+                      bottomRow.addView(metaView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                      Button del = new Button(this);
+                      del.setText("Sil");
+                      del.setAllCaps(false);
+                      del.setTextSize(12);
+                      del.setTextColor(Color.parseColor("#B91C1C"));
+                      del.setBackground(roundedBox("#FEE2E2", 8));
+                      del.setPadding(dp(12), dp(4), dp(12), dp(4));
+                      del.setMinHeight(0);
+                      del.setMinimumHeight(0);
+                      del.setOnClickListener(v -> {
+                          cancelReminder(item);
+                          savedTasks.remove(item);
+                          persistTasks();
+                          renderTasks();
+                          statusText.setText("Görev ve varsa hatırlatıcısı silindi.");
+                      });
+                      bottomRow.addView(del);
+                  }
+              }
+
+              private int dp(int value) {
+                  return Math.round(value * getResources().getDisplayMetrics().density);
+              }
+          }
+          EOF
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Debug APK derle
+        run: gradle assembleDebug --no-daemon
+
+      - name: Telefondan kolay indirme icin Release olustur
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v1.2.${{ github.run_number }}
+          name: Ucak Bakim Planlayici v1.2.${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
