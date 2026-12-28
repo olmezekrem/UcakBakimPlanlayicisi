@@ -1,0 +1,15 @@
+UcakBakimPlanlayici/
+├── build.gradle
+├── gradle.properties
+├── settings.gradle
+└── app/
+    ├── build.gradle
+    └── src/
+        └── main/
+            ├── AndroidManifest.xml
+            ├── res/
+            │   └── xml/
+            │       └── file_paths.xml
+            └── java/com/thy/ucakbakimplanlayici/
+                ├── MainActivity.java
+                └── ReminderReceiver.java
