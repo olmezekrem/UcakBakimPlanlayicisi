@@ -70,8 +70,8 @@ jobs:
                   applicationId 'com.thy.ucakbakimplanlayici'
                   minSdk 23
                   targetSdk 35
-                  versionCode 3
-                  versionName '1.3'
+                  versionCode 4
+                  versionName '1.4'
               }
 
               compileOptions {
@@ -97,7 +97,7 @@ jobs:
               <application
                   android:allowBackup="true"
                   android:icon="@android:drawable/ic_menu_agenda"
-                  android:label="Uçak Bakım Planlayıcı"
+                  android:label="Uçak Bakım To-Do"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.AppCompat.Light.NoActionBar">
 
@@ -220,6 +220,7 @@ jobs:
           import android.content.pm.PackageManager;
           import android.graphics.Color;
           import android.graphics.Paint;
+          import android.graphics.Rect;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
@@ -227,6 +228,7 @@ jobs:
           import android.os.Bundle;
           import android.text.InputType;
           import android.view.Gravity;
+          import android.view.View;
           import android.widget.Button;
           import android.widget.CheckBox;
           import android.widget.EditText;
@@ -256,6 +258,7 @@ jobs:
           import java.text.SimpleDateFormat;
           import java.util.ArrayList;
           import java.util.Calendar;
+          import java.util.Collections;
           import java.util.Locale;
           import java.util.regex.Matcher;
           import java.util.regex.Pattern;
@@ -263,36 +266,104 @@ jobs:
           public class MainActivity extends AppCompatActivity {
 
               private static final String PREF_NAME = "ucak_bakim_prefs";
-              private static final String KEY_TASKS = "tasks_v2";
+              private static final String KEY_TASKS = "tasks_v3";
               private static final String KEY_NEXT_ID = "next_task_id";
+
+              private static final int FILTER_ALL = 0;
+              private static final int FILTER_PENDING = 1;
+              private static final int FILTER_DONE = 2;
 
               private static final Pattern TIME_PATTERN =
                       Pattern.compile("(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)");
               private static final Pattern TAIL_PATTERN =
-                      Pattern.compile("\\b(TC-[A-Z0-9]{3,5})\\b", Pattern.CASE_INSENSITIVE);
+                      Pattern.compile("\\b(TC-[A-Z0-9]{2,5})\\b", Pattern.CASE_INSENSITIVE);
+              private static final Pattern FLIGHT_PATTERN =
+                      Pattern.compile("\\b([A-Z]{2}\\s*\\d{3,4})\\b", Pattern.CASE_INSENSITIVE);
+              private static final Pattern PARK_PATTERN =
+                      Pattern.compile("PARK\\s*:?\\s*([A-Z0-9]{1,5})", Pattern.CASE_INSENSITIVE);
+              private static final Pattern GATE_PATTERN =
+                      Pattern.compile("GATE\\s*:?\\s*([A-Z0-9]{1,5})", Pattern.CASE_INSENSITIVE);
+              private static final Pattern GROUND_PATTERN =
+                      Pattern.compile("\\b(\\d{1,2}h\\s*\\d{1,2}m|\\d{1,3}m)\\b", Pattern.CASE_INSENSITIVE);
+              private static final Pattern AIRPORT_PATTERN =
+                      Pattern.compile("\\b([A-Z]{3})\\b");
 
               private static class TaskItem {
                   int id;
-                  String text;
+                  String tail;
+                  String flight;
+                  String route;
+                  String park;
+                  String time;
+                  String groundTime;
+                  String note;
                   boolean done;
-                  long reminderTimeMillis;
                   boolean forTomorrow;
+                  long reminderTimeMillis;
 
-                  TaskItem(int id, String text, boolean done, long reminderTimeMillis, boolean forTomorrow) {
+                  TaskItem(int id, String tail, String flight, String route, String park,
+                           String time, String groundTime, String note,
+                           boolean done, boolean forTomorrow, long reminderTimeMillis) {
                       this.id = id;
-                      this.text = text;
+                      this.tail = tail == null ? "" : tail;
+                      this.flight = flight == null ? "" : flight;
+                      this.route = route == null ? "" : route;
+                      this.park = park == null ? "" : park;
+                      this.time = time == null ? "" : time;
+                      this.groundTime = groundTime == null ? "" : groundTime;
+                      this.note = note == null ? "" : note;
                       this.done = done;
-                      this.reminderTimeMillis = reminderTimeMillis;
                       this.forTomorrow = forTomorrow;
+                      this.reminderTimeMillis = reminderTimeMillis;
+                  }
+
+                  String buildNotificationSummary() {
+                      StringBuilder sb = new StringBuilder();
+                      if (!tail.isEmpty()) sb.append(tail);
+                      if (!flight.isEmpty()) {
+                          if (sb.length() > 0) sb.append(" • ");
+                          sb.append(flight);
+                      }
+                      if (!route.isEmpty()) {
+                          if (sb.length() > 0) sb.append(" (").append(route).append(")");
+                          else sb.append(route);
+                      }
+                      if (!park.isEmpty()) {
+                          if (sb.length() > 0) sb.append(" • ");
+                          sb.append("Park ").append(park);
+                      }
+                      if (!note.isEmpty()) {
+                          if (sb.length() > 0) sb.append(" — ");
+                          sb.append(note);
+                      }
+                      return sb.length() > 0 ? sb.toString() : "Bakım planındaki görev";
                   }
               }
 
-              private LinearLayout taskListLayout;
-              private EditText reviewBox;
-              private TextView statusText;
-              private TextView listHeaderText;
+              private static class OcrLine {
+                  String text;
+                  int cx;
+                  int cy;
 
+                  OcrLine(String text, int cx, int cy) {
+                      this.text = text;
+                      this.cx = cx;
+                      this.cy = cy;
+                  }
+              }
+
+              private TextView statTotalVal, statPendingVal, statDoneVal;
+              private TextView statusText;
+              private LinearLayout ocrPanel;
+              private EditText reviewBox;
+              private CheckBox gmtPlus3Check;
+              private Button filterAllBtn, filterPendingBtn, filterDoneBtn;
+              private LinearLayout taskListLayout;
+
+              private int currentFilter = FILTER_ALL;
               private final ArrayList<TaskItem> savedTasks = new ArrayList<>();
+              private final ArrayList<TaskItem> parsedPreviewTasks = new ArrayList<>();
+
               private ActivityResultLauncher<String> galleryPicker;
               private ActivityResultLauncher<Uri> cameraLauncher;
               private ActivityResultLauncher<String> notificationPermissionLauncher;
@@ -342,7 +413,7 @@ jobs:
 
               private void buildUi() {
                   ScrollView scroll = new ScrollView(this);
-                  scroll.setBackgroundColor(Color.parseColor("#F3F6FA"));
+                  scroll.setBackgroundColor(Color.parseColor("#EEF2F7"));
                   scroll.setFillViewport(true);
 
                   ViewCompat.setOnApplyWindowInsetsListener(scroll, (v, windowInsets) -> {
@@ -353,283 +424,236 @@ jobs:
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(dp(16), dp(16), dp(16), dp(24));
+                  root.setPadding(dp(14), dp(14), dp(14), dp(24));
                   scroll.addView(root);
                   setContentView(scroll);
 
+                  // Üst Havacılık Başlığı + İstatistikler
                   LinearLayout headerCard = new LinearLayout(this);
                   headerCard.setOrientation(LinearLayout.VERTICAL);
-                  headerCard.setPadding(dp(18), dp(18), dp(18), dp(18));
-                  headerCard.setBackground(roundedBox("#0F2942", 14));
+                  headerCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  headerCard.setBackground(roundedBox("#0B1F3A", 16));
                   root.addView(headerCard);
 
                   TextView title = new TextView(this);
-                  title.setText("UÇAK BAKIM PLANLAYICI");
+                  title.setText("✈ UÇAK BAKIM TO-DO");
                   title.setTextColor(Color.WHITE);
                   title.setTextSize(20);
                   title.setTypeface(null, Typeface.BOLD);
                   headerCard.addView(title);
 
                   TextView subtitle = new TextView(this);
-                  subtitle.setText("Fotoğraftan okut veya elle görev ekle; saat varsa 15 dk önce bildirim al.");
-                  subtitle.setTextColor(Color.parseColor("#CBD8E6"));
-                  subtitle.setTextSize(13);
-                  subtitle.setPadding(0, dp(4), 0, 0);
+                  subtitle.setText("Günlük Uçuş ve Hat Bakım Görev Listesi");
+                  subtitle.setTextColor(Color.parseColor("#B8C9DF"));
+                  subtitle.setTextSize(12);
+                  subtitle.setPadding(0, dp(2), 0, dp(12));
                   headerCard.addView(subtitle);
 
-                  // Elle Görev Ekle Butonu (Ana Hızlı Buton)
-                  Button btnManualAdd = createActionButton("+ ELLE GÖREV EKLE", "#197B4B");
-                  btnManualAdd.setOnClickListener(v -> showManualAddDialog());
-                  LinearLayout.LayoutParams manualLp = new LinearLayout.LayoutParams(
+                  LinearLayout statsRow = new LinearLayout(this);
+                  statsRow.setOrientation(LinearLayout.HORIZONTAL);
+                  headerCard.addView(statsRow);
+
+                  statTotalVal = addStatBox(statsRow, "TOPLAM", "#16355E", "#FFFFFF", false);
+                  statPendingVal = addStatBox(statsRow, "BEKLEYEN", "#1E40AF", "#93C5FD", true);
+                  statDoneVal = addStatBox(statsRow, "BİTEN", "#065F46", "#6EE7B7", true);
+
+                  // Ana Aksiyon Butonları
+                  LinearLayout actionRow = new LinearLayout(this);
+                  actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  manualLp.topMargin = dp(14);
-                  root.addView(btnManualAdd, manualLp);
+                  actionLp.topMargin = dp(12);
+                  root.addView(actionRow, actionLp);
 
-                  // Galeri & Kamera Butonları
-                  LinearLayout photoRow = new LinearLayout(this);
-                  photoRow.setOrientation(LinearLayout.HORIZONTAL);
-                  LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  rowLp.topMargin = dp(10);
-                  root.addView(photoRow, rowLp);
+                  Button btnAdd = createActionButton("+ ELLE EKLE", "#10B981");
+                  btnAdd.setOnClickListener(v -> showTaskDialog(null));
+                  LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f);
+                  b1Lp.rightMargin = dp(6);
+                  actionRow.addView(btnAdd, b1Lp);
 
-                  Button btnGallery = createActionButton("GALERİDEN SEÇ", "#1D4E89");
-                  btnGallery.setOnClickListener(v -> galleryPicker.launch("image/*"));
-                  LinearLayout.LayoutParams btnLeftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                  btnLeftLp.rightMargin = dp(6);
-                  photoRow.addView(btnGallery, btnLeftLp);
+                  Button btnCam = createActionButton("📷 ÇEK", "#E11D48");
+                  btnCam.setOnClickListener(v -> launchCamera());
+                  LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+                  b2Lp.rightMargin = dp(6);
+                  actionRow.addView(btnCam, b2Lp);
 
-                  Button btnCamera = createActionButton("KAMERAYLA ÇEK", "#C8102E");
-                  btnCamera.setOnClickListener(v -> launchCamera());
-                  LinearLayout.LayoutParams btnRightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                  btnRightLp.leftMargin = dp(6);
-                  photoRow.addView(btnCamera, btnRightLp);
+                  Button btnGal = createActionButton("🖼 GALERİ", "#2563EB");
+                  btnGal.setOnClickListener(v -> galleryPicker.launch("image/*"));
+                  LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f);
+                  actionRow.addView(btnGal, b3Lp);
 
+                  // Durum Bilgi Çubuğu
                   statusText = new TextView(this);
-                  statusText.setText("Elle görev ekleyebilir veya iş planı fotoğrafı seçebilirsin.");
+                  statusText.setText("Elle görev ekle veya tabletteki Flight Schedules fotoğrafını okut.");
                   statusText.setTextColor(Color.parseColor("#1E3A5F"));
-                  statusText.setTextSize(13);
-                  statusText.setPadding(dp(12), dp(10), dp(12), dp(10));
-                  statusText.setBackground(roundedBox("#E6EEF7", 10));
-                  LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                  statusText.setTextSize(12);
+                  statusText.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  statusText.setBackground(roundedBox("#DCE7F5", 10));
+                  LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  statusLp.topMargin = dp(12);
-                  root.addView(statusText, statusLp);
+                  stLp.topMargin = dp(10);
+                  root.addView(statusText, stLp);
 
-                  LinearLayout editorCard = new LinearLayout(this);
-                  editorCard.setOrientation(LinearLayout.VERTICAL);
-                  editorCard.setPadding(dp(14), dp(14), dp(14), dp(14));
-                  editorCard.setBackground(roundedBox("#FFFFFF", 12));
-                  LinearLayout.LayoutParams editorLp = new LinearLayout.LayoutParams(
+                  // Açılır OCR Önizleme Paneli (Sadece fotoğraf okutunca görünür)
+                  ocrPanel = new LinearLayout(this);
+                  ocrPanel.setOrientation(LinearLayout.VERTICAL);
+                  ocrPanel.setPadding(dp(14), dp(14), dp(14), dp(14));
+                  ocrPanel.setBackground(roundedBox("#FFFFFF", 14));
+                  ocrPanel.setVisibility(View.GONE);
+                  LinearLayout.LayoutParams ocrLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  editorLp.topMargin = dp(12);
-                  root.addView(editorCard, editorLp);
+                  ocrLp.topMargin = dp(10);
+                  root.addView(ocrPanel, ocrLp);
 
-                  TextView editorLabel = new TextView(this);
-                  editorLabel.setText("Toplu Metin / OCR Sonucu (Her satır ayrı görev olur)");
-                  editorLabel.setTextColor(Color.parseColor("#0F2942"));
-                  editorLabel.setTextSize(14);
-                  editorLabel.setTypeface(null, Typeface.BOLD);
-                  editorCard.addView(editorLabel);
+                  TextView ocrTitle = new TextView(this);
+                  ocrTitle.setText("Fotoğraftan Algılanan Uçuş / Görev Satırları");
+                  ocrTitle.setTextColor(Color.parseColor("#0B1F3A"));
+                  ocrTitle.setTextSize(14);
+                  ocrTitle.setTypeface(null, Typeface.BOLD);
+                  ocrPanel.addView(ocrTitle);
+
+                  gmtPlus3Check = new CheckBox(this);
+                  gmtPlus3Check.setText("Fotoğraftaki saatler GMT (Türkiye için +3 saat ekle)");
+                  gmtPlus3Check.setTextSize(13);
+                  gmtPlus3Check.setTextColor(Color.parseColor("#1E3A5F"));
+                  ocrPanel.addView(gmtPlus3Check);
 
                   reviewBox = new EditText(this);
-                  reviewBox.setHint("Örnek:\n08:30 TC-JHK Transit Check\n14:15 TC-LNA Hidrolik kontrol");
-                  reviewBox.setMinLines(5);
+                  reviewBox.setMinLines(4);
                   reviewBox.setGravity(Gravity.TOP | Gravity.START);
-                  reviewBox.setTextSize(14);
-                  reviewBox.setTextColor(Color.parseColor("#1A1A1A"));
+                  reviewBox.setTextSize(13);
+                  reviewBox.setTextColor(Color.parseColor("#111827"));
                   reviewBox.setPadding(dp(10), dp(10), dp(10), dp(10));
                   reviewBox.setBackground(roundedBox("#F8FAFC", 8));
-                  LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams revLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  boxLp.topMargin = dp(8);
-                  editorCard.addView(reviewBox, boxLp);
+                  revLp.topMargin = dp(6);
+                  ocrPanel.addView(reviewBox, revLp);
 
-                  Button btnSave = createActionButton("SATIRLARI GÖREV OLARAK KAYDET", "#0F2942");
-                  btnSave.setOnClickListener(v -> saveExtracted());
-                  LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
+                  LinearLayout ocrBtnRow = new LinearLayout(this);
+                  ocrBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams obrLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  saveLp.topMargin = dp(10);
-                  editorCard.addView(btnSave, saveLp);
+                  obrLp.topMargin = dp(10);
+                  ocrPanel.addView(ocrBtnRow, obrLp);
 
-                  LinearLayout listHeaderRow = new LinearLayout(this);
-                  listHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
-                  listHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
-                  LinearLayout.LayoutParams listHeaderLp = new LinearLayout.LayoutParams(
+                  Button btnSaveOcr = createActionButton("TO-DO LİSTESİNE EKLE", "#10B981");
+                  btnSaveOcr.setOnClickListener(v -> saveOcrToTasks());
+                  LinearLayout.LayoutParams soLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  soLp.rightMargin = dp(6);
+                  ocrBtnRow.addView(btnSaveOcr, soLp);
+
+                  Button btnCloseOcr = createActionButton("KAPAT", "#64748B");
+                  btnCloseOcr.setOnClickListener(v -> {
+                      ocrPanel.setVisibility(View.GONE);
+                      parsedPreviewTasks.clear();
+                  });
+                  ocrBtnRow.addView(btnCloseOcr, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  // Filtre Çubuğu
+                  LinearLayout filterRow = new LinearLayout(this);
+                  filterRow.setOrientation(LinearLayout.HORIZONTAL);
+                  filterRow.setGravity(Gravity.CENTER_VERTICAL);
+                  LinearLayout.LayoutParams flLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  listHeaderLp.topMargin = dp(18);
-                  listHeaderLp.bottomMargin = dp(8);
-                  root.addView(listHeaderRow, listHeaderLp);
+                  flLp.topMargin = dp(14);
+                  flLp.bottomMargin = dp(10);
+                  root.addView(filterRow, flLp);
 
-                  listHeaderText = new TextView(this);
-                  listHeaderText.setText("KAYITLI GÖREVLER (0)");
-                  listHeaderText.setTextColor(Color.parseColor("#0F2942"));
-                  listHeaderText.setTextSize(15);
-                  listHeaderText.setTypeface(null, Typeface.BOLD);
-                  listHeaderRow.addView(listHeaderText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  filterAllBtn = createFilterChip("Tümü");
+                  filterAllBtn.setOnClickListener(v -> { currentFilter = FILTER_ALL; renderTasks(); });
+                  filterRow.addView(filterAllBtn, chipLp());
 
-                  Button btnClearAll = new Button(this);
-                  btnClearAll.setText("Tümünü Temizle");
-                  btnClearAll.setAllCaps(false);
-                  btnClearAll.setTextSize(12);
-                  btnClearAll.setTextColor(Color.parseColor("#B91C1C"));
-                  btnClearAll.setBackground(roundedBox("#FEE2E2", 8));
-                  btnClearAll.setPadding(dp(12), dp(6), dp(12), dp(6));
-                  btnClearAll.setMinHeight(0);
-                  btnClearAll.setMinimumHeight(0);
-                  btnClearAll.setOnClickListener(v -> confirmClearAll());
-                  listHeaderRow.addView(btnClearAll);
+                  filterPendingBtn = createFilterChip("Bekleyen");
+                  filterPendingBtn.setOnClickListener(v -> { currentFilter = FILTER_PENDING; renderTasks(); });
+                  filterRow.addView(filterPendingBtn, chipLp());
 
+                  filterDoneBtn = createFilterChip("Biten");
+                  filterDoneBtn.setOnClickListener(v -> { currentFilter = FILTER_DONE; renderTasks(); });
+                  filterRow.addView(filterDoneBtn, chipLp());
+
+                  LinearLayout spacer = new LinearLayout(this);
+                  filterRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+                  Button btnClear = new Button(this);
+                  btnClear.setText("Temizle");
+                  btnClear.setAllCaps(false);
+                  btnClear.setTextSize(12);
+                  btnClear.setTextColor(Color.parseColor("#B91C1C"));
+                  btnClear.setBackground(roundedBox("#FEE2E2", 8));
+                  btnClear.setPadding(dp(10), dp(6), dp(10), dp(6));
+                  btnClear.setMinHeight(0);
+                  btnClear.setMinimumHeight(0);
+                  btnClear.setOnClickListener(v -> confirmClearAll());
+                  filterRow.addView(btnClear);
+
+                  // To-Do Kartları Listesi
                   taskListLayout = new LinearLayout(this);
                   taskListLayout.setOrientation(LinearLayout.VERTICAL);
                   root.addView(taskListLayout);
 
-                  TextView note = new TextView(this);
-                  note.setText("Not: OCR cihaz üzerinde çalışır, sunucuya gönderilmez. Gerçek bakım iş planlarında uçak tescili, görev ve saatleri mutlaka doğrulayın.");
-                  note.setTextColor(Color.parseColor("#5C6B7A"));
-                  note.setTextSize(12);
-                  note.setPadding(0, dp(16), 0, 0);
-                  root.addView(note);
+                  TextView footerNote = new TextView(this);
+                  footerNote.setText("Not: OCR cihaz üzerinde çalışır. Gerçek uçak bakımında tescil, park pozisyonu ve saatleri mutlaka doğrulayın.");
+                  footerNote.setTextColor(Color.parseColor("#64748B"));
+                  footerNote.setTextSize(11);
+                  footerNote.setPadding(0, dp(16), 0, 0);
+                  root.addView(footerNote);
               }
 
-              private void showManualAddDialog() {
-                  ScrollView dialogScroll = new ScrollView(this);
-                  LinearLayout container = new LinearLayout(this);
-                  container.setOrientation(LinearLayout.VERTICAL);
-                  container.setPadding(dp(20), dp(14), dp(20), dp(8));
-                  dialogScroll.addView(container);
+              private TextView addStatBox(LinearLayout parent, String label, String bgHex, String valHex, boolean leftMargin) {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  box.setBackground(roundedBox(bgHex, 10));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  if (leftMargin) lp.leftMargin = dp(8);
+                  parent.addView(box, lp);
 
-                  TextView tailLabel = new TextView(this);
-                  tailLabel.setText("Uçak Tescili (İsteğe bağlı)");
-                  tailLabel.setTypeface(null, Typeface.BOLD);
-                  tailLabel.setTextSize(13);
-                  container.addView(tailLabel);
+                  TextView val = new TextView(this);
+                  val.setText("0");
+                  val.setTextColor(Color.parseColor(valHex));
+                  val.setTextSize(18);
+                  val.setTypeface(null, Typeface.BOLD);
+                  box.addView(val);
 
-                  EditText tailInput = new EditText(this);
-                  tailInput.setHint("Örn: TC-JHK");
-                  tailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-                  container.addView(tailInput);
+                  TextView lbl = new TextView(this);
+                  lbl.setText(label);
+                  lbl.setTextColor(Color.parseColor("#CBD5E1"));
+                  lbl.setTextSize(10);
+                  lbl.setTypeface(null, Typeface.BOLD);
+                  box.addView(lbl);
 
-                  TextView descLabel = new TextView(this);
-                  descLabel.setText("Görev Açıklaması");
-                  descLabel.setTypeface(null, Typeface.BOLD);
-                  descLabel.setTextSize(13);
-                  descLabel.setPadding(0, dp(10), 0, 0);
-                  container.addView(descLabel);
+                  return val;
+              }
 
-                  EditText descInput = new EditText(this);
-                  descInput.setHint("Örn: Transit Check, Hidrolik kontrol");
-                  descInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-                  descInput.setMinLines(2);
-                  container.addView(descInput);
+              private LinearLayout.LayoutParams chipLp() {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  lp.rightMargin = dp(6);
+                  return lp;
+              }
 
-                  TextView timeLabel = new TextView(this);
-                  timeLabel.setText("Görev Saati (15 dk öncesine bildirim kurulur)");
-                  timeLabel.setTypeface(null, Typeface.BOLD);
-                  timeLabel.setTextSize(13);
-                  timeLabel.setPadding(0, dp(10), 0, dp(6));
-                  container.addView(timeLabel);
-
-                  final int[] selectedHour = {-1};
-                  final int[] selectedMinute = {-1};
-
-                  LinearLayout timeRow = new LinearLayout(this);
-                  timeRow.setOrientation(LinearLayout.HORIZONTAL);
-                  container.addView(timeRow);
-
-                  Button pickTimeBtn = createActionButton("Saat Seç (İsteğe bağlı)", "#1D4E89");
-                  Button clearTimeBtn = createActionButton("Sıfırla", "#64748B");
-                  clearTimeBtn.setEnabled(false);
-
-                  pickTimeBtn.setOnClickListener(v -> {
-                      Calendar now = Calendar.getInstance();
-                      int initH = selectedHour[0] >= 0 ? selectedHour[0] : now.get(Calendar.HOUR_OF_DAY);
-                      int initM = selectedMinute[0] >= 0 ? selectedMinute[0] : now.get(Calendar.MINUTE);
-                      new TimePickerDialog(this, (tp, h, m) -> {
-                          selectedHour[0] = h;
-                          selectedMinute[0] = m;
-                          pickTimeBtn.setText(String.format(Locale.getDefault(), "Saat: %02d:%02d", h, m));
-                          clearTimeBtn.setEnabled(true);
-                      }, initH, initM, true).show();
-                  });
-
-                  clearTimeBtn.setOnClickListener(v -> {
-                      selectedHour[0] = -1;
-                      selectedMinute[0] = -1;
-                      pickTimeBtn.setText("Saat Seç (İsteğe bağlı)");
-                      clearTimeBtn.setEnabled(false);
-                  });
-
-                  LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                  pickLp.rightMargin = dp(6);
-                  timeRow.addView(pickTimeBtn, pickLp);
-                  timeRow.addView(clearTimeBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-                  CheckBox tomorrowCheck = new CheckBox(this);
-                  tomorrowCheck.setText("Yarın için planla");
-                  tomorrowCheck.setPadding(0, dp(10), 0, 0);
-                  container.addView(tomorrowCheck);
-
-                  AlertDialog dialog = new AlertDialog.Builder(this)
-                          .setTitle("Elle Görev Ekle")
-                          .setView(dialogScroll)
-                          .setPositiveButton("Görevi Kaydet", null)
-                          .setNegativeButton("Vazgeç", null)
-                          .create();
-
-                  dialog.setOnShowListener(d -> {
-                      Button saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                      saveBtn.setOnClickListener(v -> {
-                          String tail = tailInput.getText().toString().trim().toUpperCase(Locale.ROOT);
-                          String desc = descInput.getText().toString().trim();
-
-                          if (desc.isEmpty() && tail.isEmpty()) {
-                              descInput.setError("Görev açıklaması veya uçak tescili yazın.");
-                              return;
-                          }
-
-                          StringBuilder sb = new StringBuilder();
-                          if (selectedHour[0] >= 0) {
-                              sb.append(String.format(Locale.getDefault(), "%02d:%02d", selectedHour[0], selectedMinute[0]));
-                          }
-                          if (!tail.isEmpty()) {
-                              if (sb.length() > 0) sb.append(" ");
-                              sb.append(tail);
-                          }
-                          if (!desc.isEmpty()) {
-                              if (sb.length() > 0) sb.append(" — ");
-                              sb.append(desc);
-                          }
-
-                          String fullText = sb.toString();
-                          boolean forTomorrow = tomorrowCheck.isChecked();
-                          int id = allocateNextId();
-                          TaskItem item = new TaskItem(id, fullText, false, 0L, forTomorrow);
-                          item.reminderTimeMillis = scheduleReminderIfTime(item, forTomorrow);
-                          savedTasks.add(0, item);
-                          persistTasks();
-                          renderTasks();
-
-                          if (item.reminderTimeMillis > 0L) {
-                              statusText.setText("Görev eklendi ve " + formatReminderTime(item.reminderTimeMillis) + " için bildirim kuruldu.");
-                          } else {
-                              statusText.setText("Görev listeye eklendi.");
-                          }
-                          dialog.dismiss();
-                      });
-                  });
-
-                  dialog.show();
+              private Button createFilterChip(String text) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setTextSize(12);
+                  b.setTypeface(null, Typeface.BOLD);
+                  b.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  b.setMinHeight(0);
+                  b.setMinimumHeight(0);
+                  return b;
               }
 
               private Button createActionButton(String text, String hexColor) {
                   Button b = new Button(this);
                   b.setText(text);
                   b.setTextColor(Color.WHITE);
-                  b.setTextSize(13);
+                  b.setTextSize(12);
                   b.setTypeface(null, Typeface.BOLD);
                   b.setBackground(roundedBox(hexColor, 10));
-                  b.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  b.setPadding(dp(10), dp(12), dp(10), dp(12));
                   return b;
               }
 
@@ -638,6 +662,206 @@ jobs:
                   gd.setColor(Color.parseColor(hexColor));
                   gd.setCornerRadius(dp(radiusDp));
                   return gd;
+              }
+
+              private void showTaskDialog(final TaskItem existing) {
+                  ScrollView dialogScroll = new ScrollView(this);
+                  LinearLayout container = new LinearLayout(this);
+                  container.setOrientation(LinearLayout.VERTICAL);
+                  container.setPadding(dp(18), dp(12), dp(18), dp(8));
+                  dialogScroll.addView(container);
+
+                  // Satır 1: Tescil + Uçuş No
+                  LinearLayout row1 = new LinearLayout(this);
+                  row1.setOrientation(LinearLayout.HORIZONTAL);
+                  container.addView(row1);
+
+                  EditText tailInput = new EditText(this);
+                  tailInput.setHint("Tescil (TC-VFU)");
+                  tailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  if (existing != null) tailInput.setText(existing.tail);
+                  LinearLayout.LayoutParams r1Left = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  r1Left.rightMargin = dp(6);
+                  row1.addView(tailInput, r1Left);
+
+                  EditText flightInput = new EditText(this);
+                  flightInput.setHint("Uçuş (TK4217)");
+                  flightInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  if (existing != null) flightInput.setText(existing.flight);
+                  row1.addView(flightInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                  // Satır 2: Rota + Park/Gate
+                  LinearLayout row2 = new LinearLayout(this);
+                  row2.setOrientation(LinearLayout.HORIZONTAL);
+                  container.addView(row2);
+
+                  EditText routeInput = new EditText(this);
+                  routeInput.setHint("Rota (KCM → ESB)");
+                  routeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  if (existing != null) routeInput.setText(existing.route);
+                  LinearLayout.LayoutParams r2Left = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f);
+                  r2Left.rightMargin = dp(6);
+                  row2.addView(routeInput, r2Left);
+
+                  EditText parkInput = new EditText(this);
+                  parkInput.setHint("Park (116)");
+                  parkInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  if (existing != null) parkInput.setText(existing.park);
+                  row2.addView(parkInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f));
+
+                  // Satır 3: Saat Seçici + Yerde Kalış
+                  final int[] selHour = {-1};
+                  final int[] selMin = {-1};
+                  if (existing != null && !existing.time.isEmpty()) {
+                      Matcher tm = TIME_PATTERN.matcher(existing.time);
+                      if (tm.find()) {
+                          selHour[0] = Integer.parseInt(tm.group(1));
+                          selMin[0] = Integer.parseInt(tm.group(2));
+                      }
+                  }
+
+                  LinearLayout row3 = new LinearLayout(this);
+                  row3.setOrientation(LinearLayout.HORIZONTAL);
+                  row3.setPadding(0, dp(6), 0, dp(4));
+                  container.addView(row3);
+
+                  Button pickTimeBtn = createActionButton(
+                          selHour[0] >= 0 ? String.format(Locale.getDefault(), "Saat: %02d:%02d", selHour[0], selMin[0]) : "Saat Seç",
+                          "#1D4E89"
+                  );
+                  Button clearTimeBtn = createActionButton("×", "#64748B");
+                  clearTimeBtn.setEnabled(selHour[0] >= 0);
+
+                  pickTimeBtn.setOnClickListener(v -> {
+                      Calendar now = Calendar.getInstance();
+                      int h = selHour[0] >= 0 ? selHour[0] : now.get(Calendar.HOUR_OF_DAY);
+                      int m = selMin[0] >= 0 ? selMin[0] : now.get(Calendar.MINUTE);
+                      new TimePickerDialog(this, (tp, hh, mm) -> {
+                          selHour[0] = hh;
+                          selMin[0] = mm;
+                          pickTimeBtn.setText(String.format(Locale.getDefault(), "Saat: %02d:%02d", hh, mm));
+                          clearTimeBtn.setEnabled(true);
+                      }, h, m, true).show();
+                  });
+                  clearTimeBtn.setOnClickListener(v -> {
+                      selHour[0] = -1;
+                      selMin[0] = -1;
+                      pickTimeBtn.setText("Saat Seç");
+                      clearTimeBtn.setEnabled(false);
+                  });
+
+                  LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  ptLp.rightMargin = dp(4);
+                  row3.addView(pickTimeBtn, ptLp);
+                  LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(dp(42), LinearLayout.LayoutParams.WRAP_CONTENT);
+                  ctLp.rightMargin = dp(8);
+                  row3.addView(clearTimeBtn, ctLp);
+
+                  EditText groundInput = new EditText(this);
+                  groundInput.setHint("Süre (26m / 7h 54m)");
+                  if (existing != null) groundInput.setText(existing.groundTime);
+                  row3.addView(groundInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                  // Hızlı Görev Seçim Butonları
+                  TextView quickLbl = new TextView(this);
+                  quickLbl.setText("Hızlı Görev Seç:");
+                  quickLbl.setTextSize(12);
+                  quickLbl.setTypeface(null, Typeface.BOLD);
+                  quickLbl.setPadding(0, dp(8), 0, dp(4));
+                  container.addView(quickLbl);
+
+                  LinearLayout quickRow = new LinearLayout(this);
+                  quickRow.setOrientation(LinearLayout.HORIZONTAL);
+                  container.addView(quickRow);
+
+                  EditText noteInput = new EditText(this);
+                  noteInput.setHint("Yapılacak iş / Not (örn: Transit Check)");
+                  noteInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                  noteInput.setMinLines(2);
+                  if (existing != null) noteInput.setText(existing.note);
+
+                  String[] presets = {"Transit Check", "Daily Check", "Weekly", "Arıza / AOG"};
+                  for (String p : presets) {
+                      Button chip = new Button(this);
+                      chip.setText(p);
+                      chip.setAllCaps(false);
+                      chip.setTextSize(11);
+                      chip.setTextColor(Color.parseColor("#0F2942"));
+                      chip.setBackground(roundedBox("#E2E8F0", 8));
+                      chip.setPadding(dp(8), dp(4), dp(8), dp(4));
+                      chip.setMinHeight(0);
+                      chip.setMinimumHeight(0);
+                      chip.setOnClickListener(v -> noteInput.setText(p));
+                      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                      clp.rightMargin = dp(4);
+                      quickRow.addView(chip, clp);
+                  }
+
+                  container.addView(noteInput);
+
+                  CheckBox tomorrowCheck = new CheckBox(this);
+                  tomorrowCheck.setText("Yarın için planla");
+                  if (existing != null) tomorrowCheck.setChecked(existing.forTomorrow);
+                  container.addView(tomorrowCheck);
+
+                  AlertDialog dialog = new AlertDialog.Builder(this)
+                          .setTitle(existing == null ? "Yeni Bakım Görevi" : "Görevi Düzenle")
+                          .setView(dialogScroll)
+                          .setPositiveButton("Kaydet", null)
+                          .setNegativeButton("Vazgeç", null)
+                          .create();
+
+                  dialog.setOnShowListener(d -> {
+                      Button saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                      saveBtn.setOnClickListener(v -> {
+                          String tail = tailInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+                          String flight = flightInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+                          String route = routeInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+                          String park = parkInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+                          String ground = groundInput.getText().toString().trim();
+                          String note = noteInput.getText().toString().trim();
+                          String timeStr = selHour[0] >= 0
+                                  ? String.format(Locale.getDefault(), "%02d:%02d", selHour[0], selMin[0])
+                                  : "";
+
+                          if (tail.isEmpty() && flight.isEmpty() && note.isEmpty()) {
+                              noteInput.setError("En azından tescil, uçuş no veya görev yazın.");
+                              return;
+                          }
+
+                          boolean forTomorrow = tomorrowCheck.isChecked();
+
+                          if (existing == null) {
+                              int id = allocateNextId();
+                              TaskItem item = new TaskItem(id, tail, flight, route, park, timeStr, ground, note, false, forTomorrow, 0L);
+                              item.reminderTimeMillis = scheduleReminder(item);
+                              savedTasks.add(0, item);
+                              statusText.setText(item.reminderTimeMillis > 0L
+                                      ? "Görev eklendi ve " + formatReminderTime(item.reminderTimeMillis) + " için bildirim kuruldu."
+                                      : "Yeni görev To-Do listesine eklendi.");
+                          } else {
+                              cancelReminder(existing);
+                              existing.tail = tail;
+                              existing.flight = flight;
+                              existing.route = route;
+                              existing.park = park;
+                              existing.time = timeStr;
+                              existing.groundTime = ground;
+                              existing.note = note;
+                              existing.forTomorrow = forTomorrow;
+                              if (!existing.done) {
+                                  existing.reminderTimeMillis = scheduleReminder(existing);
+                              }
+                              statusText.setText("Görev güncellendi.");
+                          }
+
+                          persistTasks();
+                          renderTasks();
+                          dialog.dismiss();
+                      });
+                  });
+
+                  dialog.show();
               }
 
               private void launchCamera() {
@@ -662,22 +886,7 @@ jobs:
                       InputImage image = InputImage.fromFilePath(this, uri);
                       TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                               .process(image)
-                              .addOnSuccessListener(result -> {
-                                  StringBuilder all = new StringBuilder();
-                                  for (Text.TextBlock block : result.getTextBlocks()) {
-                                      String blockText = block.getText().trim();
-                                      if (!blockText.isEmpty()) {
-                                          all.append(blockText).append("\n");
-                                      }
-                                  }
-                                  String extracted = all.toString().trim();
-                                  reviewBox.setText(extracted);
-                                  if (extracted.isEmpty()) {
-                                      statusText.setText("Fotoğrafta okunabilir metin bulunamadı.");
-                                  } else {
-                                      statusText.setText("Okuma tamamlandı. Satırları kontrol edip kaydedebilirsin.");
-                                  }
-                              })
+                              .addOnSuccessListener(this::handleOcrSuccess)
                               .addOnFailureListener(e ->
                                       statusText.setText("Fotoğraf okunamadı: " + e.getMessage()));
                   } catch (Exception e) {
@@ -685,53 +894,267 @@ jobs:
                   }
               }
 
-              private void saveExtracted() {
+              private void handleOcrSuccess(Text result) {
+                  parsedPreviewTasks.clear();
+                  ArrayList<OcrLine> lines = new ArrayList<>();
+                  StringBuilder rawAll = new StringBuilder();
+
+                  for (Text.TextBlock block : result.getTextBlocks()) {
+                      for (Text.Line line : block.getLines()) {
+                          String t = line.getText().trim();
+                          if (t.isEmpty()) continue;
+                          rawAll.append(t).append("\n");
+                          Rect box = line.getBoundingBox();
+                          int cx = box != null ? box.centerX() : 0;
+                          int cy = box != null ? box.centerY() : 0;
+                          lines.add(new OcrLine(t, cx, cy));
+                      }
+                  }
+
+                  String fullRaw = rawAll.toString();
+                  boolean hasGmt = fullRaw.toUpperCase(Locale.ROOT).contains("GMT")
+                          || fullRaw.toUpperCase(Locale.ROOT).contains("UTC");
+                  gmtPlus3Check.setChecked(hasGmt);
+
+                  // Üst filtre satırında TC-xxx varsa yedek tescil olarak al
+                  String fallbackTail = "";
+                  int headerCutoffY = -1;
+                  for (OcrLine l : lines) {
+                      String up = l.text.toUpperCase(Locale.ROOT);
+                      if (up.contains("DEPARTURE") || up.contains("ARRIVAL")) {
+                          headerCutoffY = l.cy;
+                          break;
+                      }
+                      Matcher tm = TAIL_PATTERN.matcher(up);
+                      if (tm.find() && fallbackTail.isEmpty()) {
+                          fallbackTail = tm.group(1);
+                      }
+                  }
+
+                  // Uçuş numaralarını (TK4217 vb.) satır çapası yap
+                  ArrayList<Integer> anchorYs = new ArrayList<>();
+                  for (OcrLine l : lines) {
+                      if (headerCutoffY >= 0 && l.cy <= headerCutoffY) continue;
+                      Matcher fm = FLIGHT_PATTERN.matcher(l.text.toUpperCase(Locale.ROOT));
+                      if (fm.find()) {
+                          boolean tooClose = false;
+                          for (int ay : anchorYs) {
+                              if (Math.abs(ay - l.cy) < 90) {
+                                  tooClose = true;
+                                  break;
+                              }
+                          }
+                          if (!tooClose) anchorYs.add(l.cy);
+                      }
+                  }
+                  Collections.sort(anchorYs);
+
+                  StringBuilder previewText = new StringBuilder();
+
+                  if (!anchorYs.isEmpty()) {
+                      ArrayList<ArrayList<OcrLine>> groups = new ArrayList<>();
+                      for (int i = 0; i < anchorYs.size(); i++) groups.add(new ArrayList<>());
+
+                      for (OcrLine l : lines) {
+                          if (headerCutoffY >= 0 && l.cy <= headerCutoffY + 15) continue;
+                          String up = l.text.toUpperCase(Locale.ROOT);
+                          if (up.contains("ECONOMY") || up.contains("BOOKINGS") || up.contains("CAPACITY")
+                                  || up.contains("LOADING") || up.contains("TIME ZONE")) {
+                              continue;
+                          }
+                          int bestIdx = 0;
+                          int bestDist = Integer.MAX_VALUE;
+                          for (int i = 0; i < anchorYs.size(); i++) {
+                              int d = Math.abs(l.cy - anchorYs.get(i));
+                              if (d < bestDist) {
+                                  bestDist = d;
+                                  bestIdx = i;
+                              }
+                          }
+                          if (bestDist < 380) {
+                              groups.get(bestIdx).add(l);
+                          }
+                      }
+
+                      for (ArrayList<OcrLine> grp : groups) {
+                          Collections.sort(grp, (a, b) -> {
+                              if (Math.abs(a.cy - b.cy) > 25) return Integer.compare(a.cy, b.cy);
+                              return Integer.compare(a.cx, b.cx);
+                          });
+                          TaskItem parsed = parseFlightGroup(grp, fallbackTail);
+                          if (parsed != null) {
+                              parsedPreviewTasks.add(parsed);
+                              previewText.append(formatEditablePreviewLine(parsed)).append("\n");
+                          }
+                      }
+                  } else {
+                      // Genel liste / kağıt fotoğrafı fallback
+                      for (OcrLine l : lines) {
+                          if (l.text.length() < 3) continue;
+                          TaskItem item = parseSimpleLine(l.text);
+                          parsedPreviewTasks.add(item);
+                          previewText.append(formatEditablePreviewLine(item)).append("\n");
+                      }
+                  }
+
+                  reviewBox.setText(previewText.toString().trim());
+                  ocrPanel.setVisibility(View.VISIBLE);
+
+                  if (parsedPreviewTasks.isEmpty()) {
+                      statusText.setText("Okunabilir uçuş/görev bulunamadı; metni elle düzenleyebilirsin.");
+                  } else {
+                      statusText.setText(parsedPreviewTasks.size() + " satır algılandı. Kontrol edip 'TO-DO LİSTESİNE EKLE' butonuna bas.");
+                  }
+              }
+
+              private TaskItem parseFlightGroup(ArrayList<OcrLine> grp, String fallbackTail) {
+                  StringBuilder combined = new StringBuilder();
+                  for (OcrLine l : grp) combined.append(l.text).append(" ");
+                  String text = combined.toString().trim();
+                  if (text.isEmpty()) return null;
+
+                  String tail = fallbackTail;
+                  Matcher tm = TAIL_PATTERN.matcher(text.toUpperCase(Locale.ROOT));
+                  if (tm.find()) tail = tm.group(1);
+
+                  String flight = "";
+                  Matcher fm = FLIGHT_PATTERN.matcher(text.toUpperCase(Locale.ROOT));
+                  if (fm.find()) flight = fm.group(1).replaceAll("\\s+", "");
+
+                  String park = "";
+                  Matcher pm = PARK_PATTERN.matcher(text);
+                  if (pm.find()) {
+                      park = pm.group(1).toUpperCase(Locale.ROOT);
+                  } else {
+                      Matcher gm = GATE_PATTERN.matcher(text);
+                      if (gm.find() && !"PARK".equalsIgnoreCase(gm.group(1))) {
+                          park = gm.group(1).toUpperCase(Locale.ROOT);
+                      }
+                  }
+
+                  String ground = "";
+                  Matcher grm = GROUND_PATTERN.matcher(text);
+                  if (grm.find()) ground = grm.group(1).toLowerCase(Locale.ROOT);
+
+                  ArrayList<String> times = new ArrayList<>();
+                  Matcher tim = TIME_PATTERN.matcher(text);
+                  while (tim.find()) {
+                      times.add(String.format(Locale.getDefault(), "%02d:%02d",
+                              Integer.parseInt(tim.group(1)), Integer.parseInt(tim.group(2))));
+                  }
+                  String chosenTime = times.isEmpty() ? "" : times.get(times.size() - 1);
+
+                  ArrayList<String> airports = new ArrayList<>();
+                  Matcher am = AIRPORT_PATTERN.matcher(text.toUpperCase(Locale.ROOT));
+                  while (am.find()) {
+                      String code = am.group(1);
+                      if (code.equals("DEP") || code.equals("ARR") || code.equals("GMT")
+                              || code.equals("UTC") || code.equals("FLT")) continue;
+                      if (!tail.isEmpty() && tail.contains(code)) continue;
+                      if (!airports.contains(code)) airports.add(code);
+                  }
+                  String route = airports.size() >= 2 ? airports.get(0) + " → " + airports.get(1) : "";
+
+                  return new TaskItem(0, tail, flight, route, park, chosenTime, ground, "Transit Check", false, false, 0L);
+              }
+
+              private TaskItem parseSimpleLine(String raw) {
+                  String tail = "";
+                  Matcher tm = TAIL_PATTERN.matcher(raw);
+                  if (tm.find()) tail = tm.group(1).toUpperCase(Locale.ROOT);
+
+                  String flight = "";
+                  Matcher fm = FLIGHT_PATTERN.matcher(raw);
+                  if (fm.find()) flight = fm.group(1).replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+
+                  String time = "";
+                  Matcher tim = TIME_PATTERN.matcher(raw);
+                  if (tim.find()) {
+                      time = String.format(Locale.getDefault(), "%02d:%02d",
+                              Integer.parseInt(tim.group(1)), Integer.parseInt(tim.group(2)));
+                  }
+
+                  String park = "";
+                  Matcher pm = PARK_PATTERN.matcher(raw);
+                  if (pm.find()) park = pm.group(1).toUpperCase(Locale.ROOT);
+
+                  String ground = "";
+                  Matcher grm = GROUND_PATTERN.matcher(raw);
+                  if (grm.find()) ground = grm.group(1).toLowerCase(Locale.ROOT);
+
+                  String route = "";
+                  if (raw.contains("→")) {
+                      Matcher am = AIRPORT_PATTERN.matcher(raw.toUpperCase(Locale.ROOT));
+                      ArrayList<String> ap = new ArrayList<>();
+                      while (am.find()) {
+                          String c = am.group(1);
+                          if (!tail.contains(c) && !ap.contains(c)) ap.add(c);
+                      }
+                      if (ap.size() >= 2) route = ap.get(0) + " → " + ap.get(1);
+                  }
+
+                  return new TaskItem(0, tail, flight, route, park, time, ground, raw, false, false, 0L);
+              }
+
+              private String formatEditablePreviewLine(TaskItem item) {
+                  StringBuilder sb = new StringBuilder();
+                  if (!item.time.isEmpty()) sb.append(item.time).append(" ");
+                  if (!item.tail.isEmpty()) sb.append(item.tail).append(" ");
+                  if (!item.flight.isEmpty()) sb.append(item.flight).append(" ");
+                  if (!item.route.isEmpty()) sb.append(item.route).append(" ");
+                  if (!item.park.isEmpty()) sb.append("PARK:").append(item.park).append(" ");
+                  if (!item.groundTime.isEmpty()) sb.append(item.groundTime);
+                  String out = sb.toString().trim();
+                  return out.isEmpty() ? item.note : out;
+              }
+
+              private void saveOcrToTasks() {
                   String raw = reviewBox.getText().toString().trim();
                   if (raw.isEmpty()) {
-                      statusText.setText("Önce fotoğraf okut, metin yaz veya '+ ELLE GÖREV EKLE' butonunu kullan.");
+                      statusText.setText("Eklenecek satır bulunamadı.");
                       return;
                   }
 
+                  boolean add3Hours = gmtPlus3Check.isChecked();
                   String[] lines = raw.split("\\r?\\n");
-                  int addedCount = 0;
-                  int scheduledCount = 0;
+                  int added = 0;
+                  int scheduled = 0;
 
                   for (String line : lines) {
                       String clean = line.trim();
                       if (clean.length() < 3) continue;
-                      if (containsTaskText(clean)) continue;
 
-                      int id = allocateNextId();
-                      TaskItem item = new TaskItem(id, clean, false, 0L, false);
-                      long triggerMillis = scheduleReminderIfTime(item, false);
-                      item.reminderTimeMillis = triggerMillis;
-                      if (triggerMillis > 0L) {
-                          scheduledCount++;
+                      TaskItem item = parseSimpleLine(clean);
+                      if (item.note.equals(clean) && (!item.tail.isEmpty() || !item.flight.isEmpty())) {
+                          item.note = "Transit Check";
                       }
-                      savedTasks.add(item);
-                      addedCount++;
+                      if (add3Hours && !item.time.isEmpty()) {
+                          String[] parts = item.time.split(":");
+                          int h = Integer.parseInt(parts[0]) + 3;
+                          if (h >= 24) {
+                              h -= 24;
+                              item.forTomorrow = true;
+                          }
+                          item.time = String.format(Locale.getDefault(), "%02d:%s", h, parts[1]);
+                      }
+                      item.id = allocateNextId();
+                      item.reminderTimeMillis = scheduleReminder(item);
+                      if (item.reminderTimeMillis > 0L) scheduled++;
+
+                      savedTasks.add(0, item);
+                      added++;
                   }
 
                   persistTasks();
                   renderTasks();
-
-                  if (addedCount == 0) {
-                      statusText.setText("Yeni satır eklenmedi (boş veya zaten kayıtlı).");
-                  } else {
-                      statusText.setText(addedCount + " görev kaydedildi, " + scheduledCount +
-                              " görev için 15 dakika öncesine bildirim kuruldu.");
-                  }
+                  ocrPanel.setVisibility(View.GONE);
+                  parsedPreviewTasks.clear();
+                  statusText.setText(added + " görev To-Do listesine eklendi, " + scheduled + " bildirim kuruldu.");
               }
 
-              private boolean containsTaskText(String text) {
-                  for (TaskItem item : savedTasks) {
-                      if (item.text.equals(text)) return true;
-                  }
-                  return false;
-              }
-
-              private long scheduleReminderIfTime(TaskItem item, boolean forTomorrow) {
-                  Matcher m = TIME_PATTERN.matcher(item.text);
+              private long scheduleReminder(TaskItem item) {
+                  if (item.time.isEmpty()) return 0L;
+                  Matcher m = TIME_PATTERN.matcher(item.time);
                   if (!m.find()) return 0L;
 
                   try {
@@ -739,7 +1162,7 @@ jobs:
                       int minute = Integer.parseInt(m.group(2));
 
                       Calendar cal = Calendar.getInstance();
-                      if (forTomorrow) {
+                      if (item.forTomorrow) {
                           cal.add(Calendar.DAY_OF_YEAR, 1);
                       }
                       cal.set(Calendar.HOUR_OF_DAY, hour);
@@ -749,11 +1172,9 @@ jobs:
                       cal.add(Calendar.MINUTE, -15);
 
                       long triggerAt = cal.getTimeInMillis();
-                      if (triggerAt <= System.currentTimeMillis()) {
-                          return 0L;
-                      }
+                      if (triggerAt <= System.currentTimeMillis()) return 0L;
 
-                      PendingIntent pi = buildReminderPendingIntent(item.id, item.text);
+                      PendingIntent pi = buildReminderPendingIntent(item.id, item.buildNotificationSummary());
                       AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
                       if (am != null) {
                           am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
@@ -780,7 +1201,7 @@ jobs:
                   try {
                       AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
                       if (am != null) {
-                          PendingIntent pi = buildReminderPendingIntent(item.id, item.text);
+                          PendingIntent pi = buildReminderPendingIntent(item.id, item.buildNotificationSummary());
                           am.cancel(pi);
                           pi.cancel();
                       }
@@ -793,15 +1214,13 @@ jobs:
                   if (savedTasks.isEmpty()) return;
                   new AlertDialog.Builder(this)
                           .setTitle("Tüm görevler silinsin mi?")
-                          .setMessage("Kayıtlı tüm görevler ve planlanmış hatırlatıcılar kaldırılacak.")
-                          .setPositiveButton("Evet, Sil", (d, w) -> {
-                              for (TaskItem item : savedTasks) {
-                                  cancelReminder(item);
-                              }
+                          .setMessage("Listedeki tüm görevler ve planlı bildirimler kaldırılacak.")
+                          .setPositiveButton("Evet, Temizle", (d, w) -> {
+                              for (TaskItem item : savedTasks) cancelReminder(item);
                               savedTasks.clear();
                               persistTasks();
                               renderTasks();
-                              statusText.setText("Tüm görevler ve hatırlatıcılar temizlendi.");
+                              statusText.setText("Liste temizlendi.");
                           })
                           .setNegativeButton("Vazgeç", null)
                           .show();
@@ -820,13 +1239,19 @@ jobs:
                   try {
                       JSONArray array = new JSONArray(prefs.getString(KEY_TASKS, "[]"));
                       for (int i = 0; i < array.length(); i++) {
-                          JSONObject obj = array.getJSONObject(i);
+                          JSONObject o = array.getJSONObject(i);
                           savedTasks.add(new TaskItem(
-                                  obj.getInt("id"),
-                                  obj.getString("text"),
-                                  obj.optBoolean("done", false),
-                                  obj.optLong("reminder", 0L),
-                                  obj.optBoolean("tomorrow", false)
+                                  o.getInt("id"),
+                                  o.optString("tail", ""),
+                                  o.optString("flight", ""),
+                                  o.optString("route", ""),
+                                  o.optString("park", ""),
+                                  o.optString("time", ""),
+                                  o.optString("ground", ""),
+                                  o.optString("note", ""),
+                                  o.optBoolean("done", false),
+                                  o.optBoolean("tomorrow", false),
+                                  o.optLong("reminder", 0L)
                           ));
                       }
                   } catch (Exception ignored) {
@@ -838,13 +1263,19 @@ jobs:
                   JSONArray array = new JSONArray();
                   for (TaskItem item : savedTasks) {
                       try {
-                          JSONObject obj = new JSONObject();
-                          obj.put("id", item.id);
-                          obj.put("text", item.text);
-                          obj.put("done", item.done);
-                          obj.put("reminder", item.reminderTimeMillis);
-                          obj.put("tomorrow", item.forTomorrow);
-                          array.put(obj);
+                          JSONObject o = new JSONObject();
+                          o.put("id", item.id);
+                          o.put("tail", item.tail);
+                          o.put("flight", item.flight);
+                          o.put("route", item.route);
+                          o.put("park", item.park);
+                          o.put("time", item.time);
+                          o.put("ground", item.groundTime);
+                          o.put("note", item.note);
+                          o.put("done", item.done);
+                          o.put("tomorrow", item.forTomorrow);
+                          o.put("reminder", item.reminderTimeMillis);
+                          array.put(o);
                       } catch (Exception ignored) {
                       }
                   }
@@ -863,133 +1294,154 @@ jobs:
                           target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)) {
                       return hhmm.format(target.getTime());
                   }
-                  SimpleDateFormat full = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault());
-                  return full.format(target.getTime());
+                  return "Yarın " + hhmm.format(target.getTime());
+              }
+
+              private boolean isShortTurnaround(String groundTime) {
+                  if (groundTime == null || groundTime.isEmpty()) return false;
+                  String g = groundTime.toLowerCase(Locale.ROOT).trim();
+                  if (g.contains("h")) return false;
+                  Matcher m = Pattern.compile("(\\d+)m").matcher(g);
+                  if (m.find()) {
+                      return Integer.parseInt(m.group(1)) <= 45;
+                  }
+                  return false;
+              }
+
+              private void styleFilterButton(Button btn, boolean active) {
+                  btn.setBackground(roundedBox(active ? "#0B1F3A" : "#FFFFFF", 16));
+                  btn.setTextColor(Color.parseColor(active ? "#FFFFFF" : "#475569"));
               }
 
               private void renderTasks() {
                   if (taskListLayout == null) return;
                   taskListLayout.removeAllViews();
-                  listHeaderText.setText("KAYITLI GÖREVLER (" + savedTasks.size() + ")");
 
-                  if (savedTasks.isEmpty()) {
+                  int total = savedTasks.size();
+                  int doneCount = 0;
+                  for (TaskItem t : savedTasks) if (t.done) doneCount++;
+                  int pendingCount = total - doneCount;
+
+                  statTotalVal.setText(String.valueOf(total));
+                  statPendingVal.setText(String.valueOf(pendingCount));
+                  statDoneVal.setText(String.valueOf(doneCount));
+
+                  styleFilterButton(filterAllBtn, currentFilter == FILTER_ALL);
+                  styleFilterButton(filterPendingBtn, currentFilter == FILTER_PENDING);
+                  styleFilterButton(filterDoneBtn, currentFilter == FILTER_DONE);
+
+                  // Bekleyenleri üste, tamamlananları alta al; aynı grupta saate göre sırala
+                  ArrayList<TaskItem> displayList = new ArrayList<>();
+                  for (TaskItem item : savedTasks) {
+                      if (currentFilter == FILTER_PENDING && item.done) continue;
+                      if (currentFilter == FILTER_DONE && !item.done) continue;
+                      displayList.add(item);
+                  }
+                  Collections.sort(displayList, (a, b) -> {
+                      if (a.done != b.done) return a.done ? 1 : -1;
+                      if (!a.time.isEmpty() && !b.time.isEmpty()) return a.time.compareTo(b.time);
+                      if (!a.time.isEmpty()) return -1;
+                      if (!b.time.isEmpty()) return 1;
+                      return 0;
+                  });
+
+                  if (displayList.isEmpty()) {
                       TextView empty = new TextView(this);
-                      empty.setText("Henüz kayıtlı görev yok.");
+                      empty.setText("Bu görünümde görev yok.\n'+ ELLE EKLE' veya '📷 ÇEK' ile hemen ekleyebilirsin.");
+                      empty.setGravity(Gravity.CENTER);
                       empty.setTextColor(Color.parseColor("#64748B"));
-                      empty.setPadding(dp(14), dp(14), dp(14), dp(14));
-                      empty.setBackground(roundedBox("#FFFFFF", 10));
+                      empty.setPadding(dp(18), dp(24), dp(18), dp(24));
+                      empty.setBackground(roundedBox("#FFFFFF", 14));
                       taskListLayout.addView(empty);
                       return;
                   }
 
-                  for (int i = 0; i < savedTasks.size(); i++) {
-                      final TaskItem item = savedTasks.get(i);
-
-                      LinearLayout card = new LinearLayout(this);
-                      card.setOrientation(LinearLayout.VERTICAL);
-                      card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                      card.setBackground(roundedBox(item.done ? "#EDF2F7" : "#FFFFFF", 12));
+                  for (TaskItem item : displayList) {
+                      // Dış kart + sol renkli durum şeridi
+                      LinearLayout outerCard = new LinearLayout(this);
+                      outerCard.setOrientation(LinearLayout.HORIZONTAL);
+                      outerCard.setBackground(roundedBox(item.done ? "#F1F5F9" : "#FFFFFF", 14));
                       LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                               LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                       cardLp.bottomMargin = dp(10);
-                      taskListLayout.addView(card, cardLp);
+                      taskListLayout.addView(outerCard, cardLp);
 
+                      View strip = new View(this);
+                      String stripColor = item.done ? "#10B981"
+                              : (isShortTurnaround(item.groundTime) ? "#EF4444" : "#2563EB");
+                      strip.setBackgroundColor(Color.parseColor(stripColor));
+                      outerCard.addView(strip, new LinearLayout.LayoutParams(dp(5), LinearLayout.LayoutParams.MATCH_PARENT));
+
+                      LinearLayout body = new LinearLayout(this);
+                      body.setOrientation(LinearLayout.VERTICAL);
+                      body.setPadding(dp(12), dp(12), dp(12), dp(10));
+                      outerCard.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                      // Üst Satır: CheckBox + Tescil + Uçuş No + Saat
                       LinearLayout topRow = new LinearLayout(this);
                       topRow.setOrientation(LinearLayout.HORIZONTAL);
                       topRow.setGravity(Gravity.CENTER_VERTICAL);
-                      card.addView(topRow);
+                      body.addView(topRow);
 
                       CheckBox cb = new CheckBox(this);
                       cb.setChecked(item.done);
-                      cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                      cb.setOnCheckedChangeListener((bv, isChecked) -> {
                           item.done = isChecked;
-                          if (isChecked) {
-                              cancelReminder(item);
-                          } else {
-                              item.reminderTimeMillis = scheduleReminderIfTime(item, item.forTomorrow);
-                          }
+                          if (isChecked) cancelReminder(item);
+                          else item.reminderTimeMillis = scheduleReminder(item);
                           persistTasks();
                           renderTasks();
                       });
                       topRow.addView(cb);
 
-                      TextView text = new TextView(this);
-                      text.setText((i + 1) + ". " + item.text);
-                      text.setTextSize(15);
-                      text.setTextColor(Color.parseColor(item.done ? "#718096" : "#111827"));
+                      if (!item.tail.isEmpty()) {
+                          TextView tailBadge = new TextView(this);
+                          tailBadge.setText(item.tail);
+                          tailBadge.setTextColor(Color.WHITE);
+                          tailBadge.setTextSize(12);
+                          tailBadge.setTypeface(null, Typeface.BOLD);
+                          tailBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+                          tailBadge.setBackground(roundedBox(item.done ? "#94A3B8" : "#0B1F3A", 6));
+                          LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                                  LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                          tbLp.rightMargin = dp(6);
+                          topRow.addView(tailBadge, tbLp);
+                      }
+
+                      TextView flightView = new TextView(this);
+                      flightView.setText(item.flight.isEmpty() ? "BAKIM GÖREVİ" : item.flight);
+                      flightView.setTextSize(15);
+                      flightView.setTypeface(null, Typeface.BOLD);
+                      flightView.setTextColor(Color.parseColor(item.done ? "#64748B" : "#0F172A"));
                       if (item.done) {
-                          text.setPaintFlags(text.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+                          flightView.setPaintFlags(flightView.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
                       }
-                      topRow.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                      topRow.addView(flightView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-                      LinearLayout bottomRow = new LinearLayout(this);
-                      bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-                      bottomRow.setGravity(Gravity.CENTER_VERTICAL);
-                      LinearLayout.LayoutParams bottomLp = new LinearLayout.LayoutParams(
-                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                      bottomLp.topMargin = dp(8);
-                      card.addView(bottomRow, bottomLp);
-
-                      StringBuilder meta = new StringBuilder();
-                      Matcher tailMatcher = TAIL_PATTERN.matcher(item.text);
-                      if (tailMatcher.find()) {
-                          meta.append("✈ ").append(tailMatcher.group(1).toUpperCase(Locale.ROOT)).append("   ");
-                      }
-                      if (item.done) {
-                          meta.append("✓ Tamamlandı");
-                      } else if (item.reminderTimeMillis > System.currentTimeMillis()) {
-                          meta.append("⏰ Bildirim: ").append(formatReminderTime(item.reminderTimeMillis));
-                      } else if (TIME_PATTERN.matcher(item.text).find()) {
-                          meta.append("⏱ Saat geçmiş");
-                      } else {
-                          meta.append("Saat belirtilmedi");
+                      if (!item.time.isEmpty()) {
+                          TextView timeView = new TextView(this);
+                          timeView.setText("🕒 " + item.time);
+                          timeView.setTextSize(15);
+                          timeView.setTypeface(null, Typeface.BOLD);
+                          timeView.setTextColor(Color.parseColor(item.done ? "#64748B" : "#1D4E89"));
+                          topRow.addView(timeView);
                       }
 
-                      TextView metaView = new TextView(this);
-                      metaView.setText(meta.toString());
-                      metaView.setTextSize(12);
-                      metaView.setTextColor(Color.parseColor("#475569"));
-                      bottomRow.addView(metaView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                      // Orta Satır: Rota, Park, Yerde Kalış Rozetleri
+                      if (!item.route.isEmpty() || !item.park.isEmpty() || !item.groundTime.isEmpty()) {
+                          LinearLayout infoRow = new LinearLayout(this);
+                          infoRow.setOrientation(LinearLayout.HORIZONTAL);
+                          infoRow.setGravity(Gravity.CENTER_VERTICAL);
+                          LinearLayout.LayoutParams irLp = new LinearLayout.LayoutParams(
+                                  LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                          irLp.topMargin = dp(6);
+                          body.addView(infoRow, irLp);
 
-                      Button del = new Button(this);
-                      del.setText("Sil");
-                      del.setAllCaps(false);
-                      del.setTextSize(12);
-                      del.setTextColor(Color.parseColor("#B91C1C"));
-                      del.setBackground(roundedBox("#FEE2E2", 8));
-                      del.setPadding(dp(12), dp(4), dp(12), dp(4));
-                      del.setMinHeight(0);
-                      del.setMinimumHeight(0);
-                      del.setOnClickListener(v -> {
-                          cancelReminder(item);
-                          savedTasks.remove(item);
-                          persistTasks();
-                          renderTasks();
-                          statusText.setText("Görev ve varsa hatırlatıcısı silindi.");
-                      });
-                      bottomRow.addView(del);
-                  }
-              }
-
-              private int dp(int value) {
-                  return Math.round(value * getResources().getDisplayMetrics().density);
-              }
-          }
-          EOF
-
-      - name: Gradle kur
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Debug APK derle
-        run: gradle assembleDebug --no-daemon
-
-      - name: Telefondan kolay indirme icin Release olustur
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: v1.3.${{ github.run_number }}
-          name: Ucak Bakim Planlayici v1.3.${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                          if (!item.route.isEmpty()) {
+                              addMetaChip(infoRow, "✈ " + item.route, "#EEF2FF", "#1E40AF");
+                          }
+                          if (!item.park.isEmpty()) {
+                              addMetaChip(infoRow, "🅿 Park " + item.park, "#F1F5F9", "#334155");
+                          }
+                          if (!item.groundTime.isEmpty()) {
+                              boolean shortG = isShortTurnaround(item.
