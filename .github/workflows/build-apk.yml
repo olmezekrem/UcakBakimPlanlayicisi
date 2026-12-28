@@ -70,8 +70,8 @@ jobs:
                   applicationId 'com.thy.ucakbakimplanlayici'
                   minSdk 23
                   targetSdk 35
-                  versionCode 2
-                  versionName '1.2'
+                  versionCode 3
+                  versionName '1.3'
               }
 
               compileOptions {
@@ -213,6 +213,7 @@ jobs:
           import android.Manifest;
           import android.app.AlarmManager;
           import android.app.PendingIntent;
+          import android.app.TimePickerDialog;
           import android.content.ActivityNotFoundException;
           import android.content.Intent;
           import android.content.SharedPreferences;
@@ -224,6 +225,7 @@ jobs:
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.text.InputType;
           import android.view.Gravity;
           import android.widget.Button;
           import android.widget.CheckBox;
@@ -254,7 +256,6 @@ jobs:
           import java.text.SimpleDateFormat;
           import java.util.ArrayList;
           import java.util.Calendar;
-          import java.util.Date;
           import java.util.Locale;
           import java.util.regex.Matcher;
           import java.util.regex.Pattern;
@@ -275,12 +276,14 @@ jobs:
                   String text;
                   boolean done;
                   long reminderTimeMillis;
+                  boolean forTomorrow;
 
-                  TaskItem(int id, String text, boolean done, long reminderTimeMillis) {
+                  TaskItem(int id, String text, boolean done, long reminderTimeMillis, boolean forTomorrow) {
                       this.id = id;
                       this.text = text;
                       this.done = done;
                       this.reminderTimeMillis = reminderTimeMillis;
+                      this.forTomorrow = forTomorrow;
                   }
               }
 
@@ -368,17 +371,26 @@ jobs:
                   headerCard.addView(title);
 
                   TextView subtitle = new TextView(this);
-                  subtitle.setText("İş planını fotoğraftan okut, kontrol et ve 15 dk öncesine hatırlatıcı kur.");
+                  subtitle.setText("Fotoğraftan okut veya elle görev ekle; saat varsa 15 dk önce bildirim al.");
                   subtitle.setTextColor(Color.parseColor("#CBD8E6"));
                   subtitle.setTextSize(13);
                   subtitle.setPadding(0, dp(4), 0, 0);
                   headerCard.addView(subtitle);
 
+                  // Elle Görev Ekle Butonu (Ana Hızlı Buton)
+                  Button btnManualAdd = createActionButton("+ ELLE GÖREV EKLE", "#197B4B");
+                  btnManualAdd.setOnClickListener(v -> showManualAddDialog());
+                  LinearLayout.LayoutParams manualLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  manualLp.topMargin = dp(14);
+                  root.addView(btnManualAdd, manualLp);
+
+                  // Galeri & Kamera Butonları
                   LinearLayout photoRow = new LinearLayout(this);
                   photoRow.setOrientation(LinearLayout.HORIZONTAL);
                   LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  rowLp.topMargin = dp(14);
+                  rowLp.topMargin = dp(10);
                   root.addView(photoRow, rowLp);
 
                   Button btnGallery = createActionButton("GALERİDEN SEÇ", "#1D4E89");
@@ -394,7 +406,7 @@ jobs:
                   photoRow.addView(btnCamera, btnRightLp);
 
                   statusText = new TextView(this);
-                  statusText.setText("Fotoğraf seçerek veya doğrudan görev yazarak başlayabilirsin.");
+                  statusText.setText("Elle görev ekleyebilir veya iş planı fotoğrafı seçebilirsin.");
                   statusText.setTextColor(Color.parseColor("#1E3A5F"));
                   statusText.setTextSize(13);
                   statusText.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -414,7 +426,7 @@ jobs:
                   root.addView(editorCard, editorLp);
 
                   TextView editorLabel = new TextView(this);
-                  editorLabel.setText("OCR Sonucu / Görev Metni (Kaydetmeden önce doğrula)");
+                  editorLabel.setText("Toplu Metin / OCR Sonucu (Her satır ayrı görev olur)");
                   editorLabel.setTextColor(Color.parseColor("#0F2942"));
                   editorLabel.setTextSize(14);
                   editorLabel.setTypeface(null, Typeface.BOLD);
@@ -422,7 +434,7 @@ jobs:
 
                   reviewBox = new EditText(this);
                   reviewBox.setHint("Örnek:\n08:30 TC-JHK Transit Check\n14:15 TC-LNA Hidrolik kontrol");
-                  reviewBox.setMinLines(6);
+                  reviewBox.setMinLines(5);
                   reviewBox.setGravity(Gravity.TOP | Gravity.START);
                   reviewBox.setTextSize(14);
                   reviewBox.setTextColor(Color.parseColor("#1A1A1A"));
@@ -433,7 +445,7 @@ jobs:
                   boxLp.topMargin = dp(8);
                   editorCard.addView(reviewBox, boxLp);
 
-                  Button btnSave = createActionButton("KONTROL ETTİM — GÖREVLERİ KAYDET", "#197B4B");
+                  Button btnSave = createActionButton("SATIRLARI GÖREV OLARAK KAYDET", "#0F2942");
                   btnSave.setOnClickListener(v -> saveExtracted());
                   LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -478,6 +490,136 @@ jobs:
                   note.setTextSize(12);
                   note.setPadding(0, dp(16), 0, 0);
                   root.addView(note);
+              }
+
+              private void showManualAddDialog() {
+                  ScrollView dialogScroll = new ScrollView(this);
+                  LinearLayout container = new LinearLayout(this);
+                  container.setOrientation(LinearLayout.VERTICAL);
+                  container.setPadding(dp(20), dp(14), dp(20), dp(8));
+                  dialogScroll.addView(container);
+
+                  TextView tailLabel = new TextView(this);
+                  tailLabel.setText("Uçak Tescili (İsteğe bağlı)");
+                  tailLabel.setTypeface(null, Typeface.BOLD);
+                  tailLabel.setTextSize(13);
+                  container.addView(tailLabel);
+
+                  EditText tailInput = new EditText(this);
+                  tailInput.setHint("Örn: TC-JHK");
+                  tailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  container.addView(tailInput);
+
+                  TextView descLabel = new TextView(this);
+                  descLabel.setText("Görev Açıklaması");
+                  descLabel.setTypeface(null, Typeface.BOLD);
+                  descLabel.setTextSize(13);
+                  descLabel.setPadding(0, dp(10), 0, 0);
+                  container.addView(descLabel);
+
+                  EditText descInput = new EditText(this);
+                  descInput.setHint("Örn: Transit Check, Hidrolik kontrol");
+                  descInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                  descInput.setMinLines(2);
+                  container.addView(descInput);
+
+                  TextView timeLabel = new TextView(this);
+                  timeLabel.setText("Görev Saati (15 dk öncesine bildirim kurulur)");
+                  timeLabel.setTypeface(null, Typeface.BOLD);
+                  timeLabel.setTextSize(13);
+                  timeLabel.setPadding(0, dp(10), 0, dp(6));
+                  container.addView(timeLabel);
+
+                  final int[] selectedHour = {-1};
+                  final int[] selectedMinute = {-1};
+
+                  LinearLayout timeRow = new LinearLayout(this);
+                  timeRow.setOrientation(LinearLayout.HORIZONTAL);
+                  container.addView(timeRow);
+
+                  Button pickTimeBtn = createActionButton("Saat Seç (İsteğe bağlı)", "#1D4E89");
+                  Button clearTimeBtn = createActionButton("Sıfırla", "#64748B");
+                  clearTimeBtn.setEnabled(false);
+
+                  pickTimeBtn.setOnClickListener(v -> {
+                      Calendar now = Calendar.getInstance();
+                      int initH = selectedHour[0] >= 0 ? selectedHour[0] : now.get(Calendar.HOUR_OF_DAY);
+                      int initM = selectedMinute[0] >= 0 ? selectedMinute[0] : now.get(Calendar.MINUTE);
+                      new TimePickerDialog(this, (tp, h, m) -> {
+                          selectedHour[0] = h;
+                          selectedMinute[0] = m;
+                          pickTimeBtn.setText(String.format(Locale.getDefault(), "Saat: %02d:%02d", h, m));
+                          clearTimeBtn.setEnabled(true);
+                      }, initH, initM, true).show();
+                  });
+
+                  clearTimeBtn.setOnClickListener(v -> {
+                      selectedHour[0] = -1;
+                      selectedMinute[0] = -1;
+                      pickTimeBtn.setText("Saat Seç (İsteğe bağlı)");
+                      clearTimeBtn.setEnabled(false);
+                  });
+
+                  LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  pickLp.rightMargin = dp(6);
+                  timeRow.addView(pickTimeBtn, pickLp);
+                  timeRow.addView(clearTimeBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  CheckBox tomorrowCheck = new CheckBox(this);
+                  tomorrowCheck.setText("Yarın için planla");
+                  tomorrowCheck.setPadding(0, dp(10), 0, 0);
+                  container.addView(tomorrowCheck);
+
+                  AlertDialog dialog = new AlertDialog.Builder(this)
+                          .setTitle("Elle Görev Ekle")
+                          .setView(dialogScroll)
+                          .setPositiveButton("Görevi Kaydet", null)
+                          .setNegativeButton("Vazgeç", null)
+                          .create();
+
+                  dialog.setOnShowListener(d -> {
+                      Button saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                      saveBtn.setOnClickListener(v -> {
+                          String tail = tailInput.getText().toString().trim().toUpperCase(Locale.ROOT);
+                          String desc = descInput.getText().toString().trim();
+
+                          if (desc.isEmpty() && tail.isEmpty()) {
+                              descInput.setError("Görev açıklaması veya uçak tescili yazın.");
+                              return;
+                          }
+
+                          StringBuilder sb = new StringBuilder();
+                          if (selectedHour[0] >= 0) {
+                              sb.append(String.format(Locale.getDefault(), "%02d:%02d", selectedHour[0], selectedMinute[0]));
+                          }
+                          if (!tail.isEmpty()) {
+                              if (sb.length() > 0) sb.append(" ");
+                              sb.append(tail);
+                          }
+                          if (!desc.isEmpty()) {
+                              if (sb.length() > 0) sb.append(" — ");
+                              sb.append(desc);
+                          }
+
+                          String fullText = sb.toString();
+                          boolean forTomorrow = tomorrowCheck.isChecked();
+                          int id = allocateNextId();
+                          TaskItem item = new TaskItem(id, fullText, false, 0L, forTomorrow);
+                          item.reminderTimeMillis = scheduleReminderIfTime(item, forTomorrow);
+                          savedTasks.add(0, item);
+                          persistTasks();
+                          renderTasks();
+
+                          if (item.reminderTimeMillis > 0L) {
+                              statusText.setText("Görev eklendi ve " + formatReminderTime(item.reminderTimeMillis) + " için bildirim kuruldu.");
+                          } else {
+                              statusText.setText("Görev listeye eklendi.");
+                          }
+                          dialog.dismiss();
+                      });
+                  });
+
+                  dialog.show();
               }
 
               private Button createActionButton(String text, String hexColor) {
@@ -546,7 +688,7 @@ jobs:
               private void saveExtracted() {
                   String raw = reviewBox.getText().toString().trim();
                   if (raw.isEmpty()) {
-                      statusText.setText("Önce fotoğraf okut veya görev metni yaz.");
+                      statusText.setText("Önce fotoğraf okut, metin yaz veya '+ ELLE GÖREV EKLE' butonunu kullan.");
                       return;
                   }
 
@@ -560,8 +702,8 @@ jobs:
                       if (containsTaskText(clean)) continue;
 
                       int id = allocateNextId();
-                      TaskItem item = new TaskItem(id, clean, false, 0L);
-                      long triggerMillis = scheduleReminderIfTime(item);
+                      TaskItem item = new TaskItem(id, clean, false, 0L, false);
+                      long triggerMillis = scheduleReminderIfTime(item, false);
                       item.reminderTimeMillis = triggerMillis;
                       if (triggerMillis > 0L) {
                           scheduledCount++;
@@ -588,7 +730,7 @@ jobs:
                   return false;
               }
 
-              private long scheduleReminderIfTime(TaskItem item) {
+              private long scheduleReminderIfTime(TaskItem item, boolean forTomorrow) {
                   Matcher m = TIME_PATTERN.matcher(item.text);
                   if (!m.find()) return 0L;
 
@@ -597,6 +739,9 @@ jobs:
                       int minute = Integer.parseInt(m.group(2));
 
                       Calendar cal = Calendar.getInstance();
+                      if (forTomorrow) {
+                          cal.add(Calendar.DAY_OF_YEAR, 1);
+                      }
                       cal.set(Calendar.HOUR_OF_DAY, hour);
                       cal.set(Calendar.MINUTE, minute);
                       cal.set(Calendar.SECOND, 0);
@@ -680,7 +825,8 @@ jobs:
                                   obj.getInt("id"),
                                   obj.getString("text"),
                                   obj.optBoolean("done", false),
-                                  obj.optLong("reminder", 0L)
+                                  obj.optLong("reminder", 0L),
+                                  obj.optBoolean("tomorrow", false)
                           ));
                       }
                   } catch (Exception ignored) {
@@ -697,6 +843,7 @@ jobs:
                           obj.put("text", item.text);
                           obj.put("done", item.done);
                           obj.put("reminder", item.reminderTimeMillis);
+                          obj.put("tomorrow", item.forTomorrow);
                           array.put(obj);
                       } catch (Exception ignored) {
                       }
@@ -705,6 +852,19 @@ jobs:
                           .edit()
                           .putString(KEY_TASKS, array.toString())
                           .apply();
+              }
+
+              private String formatReminderTime(long millis) {
+                  Calendar target = Calendar.getInstance();
+                  target.setTimeInMillis(millis);
+                  Calendar today = Calendar.getInstance();
+                  SimpleDateFormat hhmm = new SimpleDateFormat("HH:mm", Locale.getDefault());
+                  if (target.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+                          target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)) {
+                      return hhmm.format(target.getTime());
+                  }
+                  SimpleDateFormat full = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault());
+                  return full.format(target.getTime());
               }
 
               private void renderTasks() {
@@ -721,8 +881,6 @@ jobs:
                       taskListLayout.addView(empty);
                       return;
                   }
-
-                  SimpleDateFormat hhmm = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
                   for (int i = 0; i < savedTasks.size(); i++) {
                       final TaskItem item = savedTasks.get(i);
@@ -748,7 +906,7 @@ jobs:
                           if (isChecked) {
                               cancelReminder(item);
                           } else {
-                              item.reminderTimeMillis = scheduleReminderIfTime(item);
+                              item.reminderTimeMillis = scheduleReminderIfTime(item, item.forTomorrow);
                           }
                           persistTasks();
                           renderTasks();
@@ -780,9 +938,9 @@ jobs:
                       if (item.done) {
                           meta.append("✓ Tamamlandı");
                       } else if (item.reminderTimeMillis > System.currentTimeMillis()) {
-                          meta.append("⏰ Bildirim: ").append(hhmm.format(new Date(item.reminderTimeMillis)));
+                          meta.append("⏰ Bildirim: ").append(formatReminderTime(item.reminderTimeMillis));
                       } else if (TIME_PATTERN.matcher(item.text).find()) {
-                          meta.append("⏱ Saat bugün için geçmiş");
+                          meta.append("⏱ Saat geçmiş");
                       } else {
                           meta.append("Saat belirtilmedi");
                       }
@@ -830,8 +988,8 @@ jobs:
       - name: Telefondan kolay indirme icin Release olustur
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.2.${{ github.run_number }}
-          name: Ucak Bakim Planlayici v1.2.${{ github.run_number }}
+          tag_name: v1.3.${{ github.run_number }}
+          name: Ucak Bakim Planlayici v1.3.${{ github.run_number }}
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
